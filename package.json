@@ -28,10 +28,10 @@
     "typecheck": "tsc --pretty false"
   },
   "devDependencies": {
-    "@earendil-works/pi-agent-core": "1.7.0",
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-coding-agent": "1.7.0",
-    "@earendil-works/pi-tui": "1.7.0",
+    "@earendil-works/pi-agent-core": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-tui": "1.8.0",
     "@types/node": "22.20.5",
     "@types/proper-lockfile": "4.1.4",
     "tsx": "^4.23.12",
@@ -54,13 +54,15 @@
   ],
   "overrides": {
     "@earendil-works/chord": "1.0.0",
-    "@earendil-works/pi-codemode": "1.7.0",
-    "@earendil-works/pi-mcp": "1.7.0",
-    "@earendil-works/pi-telemetry": "1.7.0",
-    "@earendil-works/pi-coding-agent@1.7.0": {
+    "@earendil-works/pi-codemode": "1.8.0",
+    "@earendil-works/pi-mcp": "1.8.0",
+    "@earendil-works/pi-telemetry": "1.8.0",
+    "@earendil-works/pi-coding-agent@1.8.0": {
       "undici": "8.12.4",
-      "minimatch": "11.0.8"
-    }
+      "minimatch": "11.0.9"
+    },
+    "standardwebhooks": "1.1.1",
+    "ws": "8.23.1"
   },
   "dependencies": {
     "proper-lockfile": "4.1.2"
