@@ -3,9 +3,58 @@ import { chmod, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/pro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { extractModels, morphProvider, toPiModel } from "./provider.ts";
+import {
+	extractModels,
+	extractPricing,
+	indexPricing,
+	morphProvider,
+	parseSnapshot,
+	toPiModel,
+} from "./provider.ts";
 
 const known = { id: "morph-kimik3" };
+const chatParams = ["tools", "reasoning", "max_tokens"];
+
+/** Feed-shaped row: USD per token, with limits and modalities as the public endpoint serves them. */
+function priceRow(id: string, prompt: string, completion: string, options: { cached?: string; context?: number; maxOut?: number; images?: boolean; reasoning?: boolean; ready?: boolean } = {}) {
+	const inputModalities: unknown[] = [{
+		type: "text",
+		supported_inputs: { max_context_length: { value: options.context ?? 1_048_576, unit: "token" } },
+		pricing: [
+			{ type: "prompt", unit: "token", cost_usd: prompt },
+			...(options.cached ? [{ type: "cached_prompt", unit: "token", cost_usd: options.cached, implicit: true }] : []),
+			{ type: "cache_write", unit: "token", cost_usd: "0", implicit: true },
+		],
+	}];
+	if (options.images) inputModalities.push({ type: "image" });
+	return {
+		id,
+		is_ready: options.ready ?? true,
+		input_modalities: inputModalities,
+		output_modalities: [{
+			type: "text",
+			max_length: { value: options.maxOut ?? 1_048_576, unit: "token" },
+			supported_parameters: options.reasoning === false ? {} : { reasoning: { type: "boolean" }, tools: { type: "boolean" } },
+			pricing: [{ type: "completion", unit: "token", cost_usd: completion }],
+		}],
+	};
+}
+
+const feed = {
+	data: [
+		priceRow("morph-kimik31", "0.0000025", "0.000014", { cached: "0.00000029", images: true }),
+		priceRow("morph-glm53-744b", "0.00000168", "0.00000528", { cached: "0.000000312" }),
+		priceRow("morph-dsv41flash-abliterated", "0.0000003", "0.0000012", { images: true }),
+		// Not chat models: no completion price (Reflex decisions) or audio output.
+		{ id: "reflex", is_ready: true, input_modalities: [{ type: "text", pricing: [{ type: "prompt", cost_usd: "0.000000042" }] }], output_modalities: [{ type: "decisions" }] },
+		{ id: "morph-transcribe", is_ready: true, input_modalities: [{ type: "audio", pricing: [{ type: "prompt", cost_usd: "0.00005" }] }], output_modalities: [{ type: "transcription" }] },
+		priceRow("morph-retired", "0.000001", "0.000002", { ready: false }),
+	],
+};
+
+const pricing = indexPricing(extractPricing(feed));
+const withUnverified = { includeUnverified: true, includePrivileged: false };
+const withPrivileged = { includeUnverified: false, includePrivileged: true };
 
 test("catalog validation rejects malformed entries in live and cached shapes", () => {
 	for (const entries of [[null], [{ id: "" }], [{ id: "  " }], [{ id: 3 }], [known, null], [{ ...known, name: {} }]]) {
@@ -17,26 +66,123 @@ test("catalog validation rejects malformed entries in live and cached shapes", (
 	assert.deepEqual(extractModels({ data: "bad" }), []);
 });
 
-test("only known chat models register, with priced usage and Kimi image input", () => {
-	for (const id of ["unknown-paid", "toString", "__proto__", "auto", "morph-v3-fast", "morph-v3-large", "morph-compactor", "morph-warp-grep-v2.1"]) {
-		assert.equal(toPiModel({ id }), undefined);
-	}
-	for (const id of ["morph-kimik3", "morph-kimik3-fast"]) {
-		const model = toPiModel({ id });
-		assert.deepEqual(model?.input, ["text", "image"]);
-		assert.ok(model!.cost.input > 0);
-		assert.ok(model!.cost.output > 0);
-		assert.equal(model?.compat.maxTokensField, "max_tokens");
-	}
+test("pricing feed normalizes per-Mtok costs, limits and modalities", () => {
+	const rows = extractPricing(feed);
+	assert.deepEqual(rows.map((row) => row.id), ["morph-dsv41flash-abliterated", "morph-glm53-744b", "morph-kimik31"]);
+	const kimi = indexPricing(rows)["morph-kimik31"];
+	assert.equal(kimi.input, 2.5);
+	assert.equal(kimi.output, 14);
+	assert.equal(kimi.cacheRead, 0.29);
+	assert.equal(kimi.cacheWrite, 0);
+	assert.equal(kimi.contextWindow, 1_048_576);
+	assert.deepEqual(kimi.inputTypes, ["text", "image"]);
+	assert.equal(kimi.reasoning, true);
+	assert.equal(indexPricing(rows)["morph-glm53-744b"].reasoning, true);
+	assert.deepEqual(indexPricing(rows)["morph-glm53-744b"].inputTypes, ["text"]);
+	assert.deepEqual(extractPricing(extractPricing(feed)), rows, "cache round-trips keep normalized rows");
+	assert.equal(extractPricing({ data: "bad" }).length, 0);
+	assert.equal(extractPricing([null, { id: "" }, { id: "x" }]).length, 0);
+	assert.equal(extractPricing([priceRow("morph-retired", "0.000001", "0.000002", { ready: false })]).length, 0);
 });
 
-// Real cache/auth files; only HTTP is mocked. No live credentials or requests.
+test("only curated chat models register by default", () => {
+	for (const id of ["unknown-paid", "toString", "__proto__", "auto", "morph-v3-fast", "morph-v3-large", "morph-compactor", "morph-warp-grep-v2.1", "kimi-latest", "deepseek-flash-latest", "morph-dsv41flash-1017-fast"]) {
+		assert.equal(toPiModel({ id }), undefined, `${id} must not be listed`);
+	}
+	for (const id of ["morph-kimik3", "morph-kimik3-fast", "morph-kimik31", "morph-ergo", "morph-qwen4-35b-a3b", "morph-dsv41flash-1017"]) {
+		const model = toPiModel({ id });
+		assert.ok(model, `${id} must be listed`);
+		assert.ok(model.cost.input > 0);
+		assert.equal(model.compat.maxTokensField, "max_tokens");
+		assert.equal(model.maxTokens, 32_768, "requests stay at the fleet's generation cap");
+	}
+	const kimi = toPiModel({ id: "morph-kimik3" });
+	assert.deepEqual(kimi?.input, ["text", "image"]);
+	assert.deepEqual(kimi?.input.map(String), ["text", "image"]);
+});
+
+test("pricing feed overrides the curated price snapshot", () => {
+	const glm = toPiModel({ id: "morph-glm53-744b" }, pricing);
+	assert.equal(glm?.cost.input, 1.68);
+	assert.equal(glm?.cost.output, 5.28);
+	assert.equal(glm?.cost.cacheRead, 0.312);
+	const offline = toPiModel({ id: "morph-glm53-744b" });
+	assert.equal(offline?.cost.input, 1.68, "the snapshot matches the feed for offline use");
+	const overridden = toPiModel({ id: "morph-glm53-744b" }, indexPricing([{ id: "morph-glm53-744b", input: 9, output: 7, cacheRead: 1, cacheWrite: 0 }]));
+	assert.equal(overridden?.cost.input, 9);
+	assert.equal(overridden?.cost.output, 7);
+});
+
+test("thinkingLevelMap hides the effort values each model rejects", () => {
+	const kimi = toPiModel({ id: "morph-kimik31" });
+	assert.equal(kimi?.thinkingLevelMap?.minimal, null, "Kimi rejects reasoning_effort=minimal");
+	assert.equal(kimi?.thinkingLevelMap?.low, "low");
+	assert.equal(kimi?.thinkingLevelMap?.max, "max");
+	const qwen = toPiModel({ id: "morph-qwen4-35b-a3b" });
+	assert.equal(qwen?.thinkingLevelMap?.off, null, "Qwen4 rejects reasoning_effort=none");
+	assert.equal(qwen?.thinkingLevelMap?.minimal, null);
+	assert.equal(qwen?.thinkingLevelMap?.high, "high");
+	const glm = toPiModel({ id: "morph-glm53-744b" });
+	assert.equal(glm?.thinkingLevelMap?.off, "none");
+	assert.equal(glm?.thinkingLevelMap?.minimal, "minimal");
+});
+
+test("approval-gated models need the privileged opt-in", () => {
+	assert.equal(toPiModel({ id: "morph-dsv41flash-abliterated" }), undefined);
+	const gated = toPiModel({ id: "morph-dsv41flash-abliterated" }, pricing, withPrivileged);
+	assert.ok(gated);
+	assert.equal(gated.cost.input, 0.3);
+	assert.deepEqual(gated.input, ["text", "image"]);
+});
+
+test("unverified opt-in lists new chat models with honest zero cost", () => {
+	const tier = { id: "morph-dsv41flash-1017-fast", supported_parameters: chatParams };
+	assert.equal(toPiModel(tier), undefined);
+	const model = toPiModel(tier, pricing, withUnverified);
+	assert.ok(model);
+	assert.equal(model.cost.input, 0);
+	assert.equal(model.cost.output, 0);
+	assert.match(model.name, /\(Morph, unverified\)$/);
+	assert.equal(model.reasoning, true);
+	assert.equal(model.thinkingLevelMap?.off, "none");
+	assert.equal(toPiModel({ id: "morph-compactor" }, pricing, withUnverified), undefined, "tool models stay hidden even with the opt-in");
+	const max = toPiModel({ id: "morph-dsv41flash-1017-ultrafast", supported_parameters: chatParams }, indexPricing([{ id: "morph-dsv41flash-1017-ultrafast", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, maxTokens: 1_048_576, contextWindow: 262_144 }]), withUnverified);
+	assert.equal(max?.maxTokens, 32_768);
+	assert.equal(max?.contextWindow, 262_144);
+});
+
+test("snapshot parsing accepts the current shape and the legacy bare array", () => {
+	const current = parseSnapshot({ models: [known], pricing: extractPricing(feed) });
+	assert.deepEqual(current?.models, [known]);
+	assert.equal(current?.pricing.length, 3);
+	const legacy = parseSnapshot([known]);
+	assert.deepEqual(legacy, { models: [known], pricing: [] });
+	assert.equal(parseSnapshot({ models: "bad" }), undefined);
+	assert.equal(parseSnapshot("nope"), undefined);
+});
+
+/** Route catalog and pricing requests separately; every test drives real cache/auth files. */
+function mockFetch(handlers: { catalog: (init?: RequestInit) => Response | Promise<Response>; pricing?: () => Response | Promise<Response> }) {
+	const calls: string[] = [];
+	const fetchMock = async (url: string | URL | Request, init?: RequestInit) => {
+		const target = String(url);
+		calls.push(target);
+		if (target.includes("morphllm.com/api/models/json")) {
+			return handlers.pricing ? handlers.pricing() : new Response(JSON.stringify(feed));
+		}
+		return handlers.catalog(init);
+	};
+	return { fetchMock: fetchMock as unknown as typeof fetch, calls };
+}
+
 test("provider discovery, credential rejection and outage fallback", async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), "morph-test-"));
 	const cache = join(dir, ".cache", "morph-models.json");
 	const originalFetch = globalThis.fetch;
 	const originalWarn = console.warn;
 	const originalKey = process.env.MORPH_API_KEY;
+	const originalUnverified = process.env.MORPH_INCLUDE_UNVERIFIED;
+	const originalPrivileged = process.env.MORPH_INCLUDE_PRIVILEGED;
 	let registrations: any[] = [];
 	const warnings: string[] = [];
 	const pi = {
@@ -49,26 +195,64 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 		await result.refresh;
 		return result;
 	};
+	const ids = () => registrations.at(-1)?.config.models.map((m: any) => m.id) ?? [];
 	console.warn = (message) => warnings.push(String(message));
+	delete process.env.MORPH_INCLUDE_UNVERIFIED;
+	delete process.env.MORPH_INCLUDE_PRIVILEGED;
 	process.env.MORPH_API_KEY = "test-env-key";
 	try {
 		await writeFile(join(dir, "auth.json"), JSON.stringify({ morph: { type: "api_key", key: "test-auth-key" } }));
-		await t.test("live catalog uses auth key and filters unknown and specialized models", async () => {
-			globalThis.fetch = async (_url, options) => {
-				assert.equal((options?.headers as Record<string, string>).Authorization, "Bearer test-auth-key");
-				return new Response(JSON.stringify({ data: [known, { id: "unknown-paid" }, { id: "morph-v3-fast" }] }));
-			};
+		await t.test("live catalog uses the auth key and filters unknown, privileged and tool models", async () => {
+			globalThis.fetch = mockFetch({
+				catalog: (init) => {
+					assert.equal((init?.headers as Record<string, string>).Authorization, "Bearer test-auth-key");
+					return new Response(JSON.stringify({
+						data: [
+							{ id: "morph-kimik31", supported_parameters: chatParams },
+							{ id: "morph-glm53-744b", supported_parameters: chatParams },
+							known,
+							{ id: "unknown-paid", supported_parameters: chatParams },
+							{ id: "morph-dsv41flash-abliterated", supported_parameters: chatParams },
+							{ id: "morph-v3-fast" },
+						],
+					}));
+				},
+			}).fetchMock;
 			await run();
 			assert.equal(registrations[0].name, "morph");
 			assert.equal(registrations[0].config.apiKey, "test-auth-key");
-			assert.deepEqual(registrations[0].config.models.map((m: any) => m.id), [known.id]);
+			assert.ok(ids().includes("morph-kimik31"));
+			assert.ok(ids().includes(known.id));
+			assert.ok(!ids().includes("morph-dsv41flash-abliterated"));
+			assert.ok(!ids().includes("morph-v3-fast"));
+			assert.ok(warnings.some((w) => /approval-gated/.test(w) && /MORPH_INCLUDE_PRIVILEGED/.test(w)));
+			assert.ok(warnings.some((w) => /unverified or alias catalog model/.test(w) && /MORPH_INCLUDE_UNVERIFIED/.test(w)));
 		});
-		await t.test("fresh cache and directory are private without changing catalog contents", async () => {
-			assert.deepEqual(JSON.parse(await readFile(cache, "utf8")), [known, { id: "unknown-paid" }, { id: "morph-v3-fast" }]);
+		await t.test("cache holds both the catalog and normalized pricing", async () => {
+			const snapshot = JSON.parse(await readFile(cache, "utf8"));
+			assert.equal(snapshot.models.length, 6);
+			assert.deepEqual(snapshot.pricing.map((row: any) => row.id), ["morph-dsv41flash-abliterated", "morph-glm53-744b", "morph-kimik31"]);
 			if (process.platform !== "win32") {
 				assert.equal((await stat(cache)).mode & 0o777, 0o600);
 				assert.equal((await stat(join(dir, ".cache"))).mode & 0o777, 0o700);
 			}
+		});
+		await t.test("live prices reach the registered models", async () => {
+			const registered = registrations.at(-1)!.config.models;
+			assert.equal(registered.find((m: any) => m.id === "morph-kimik31")?.cost.input, 2.5);
+			const glm = registered.find((m: any) => m.id === "morph-glm53-744b");
+			assert.equal(glm?.cost.input, 1.68);
+			assert.equal(glm?.cost.cacheRead, 0.312);
+		});
+		await t.test("pricing outage still registers the catalog with snapshot prices", async () => {
+			registrations = [];
+			globalThis.fetch = mockFetch({
+				catalog: () => new Response(JSON.stringify({ data: [known] })),
+				pricing: () => { throw new TypeError("pricing offline"); },
+			}).fetchMock;
+			await run();
+			assert.deepEqual(ids(), [known.id]);
+			assert.ok(registrations.at(-1)!.config.models[0].cost.input > 0);
 		});
 		await t.test("existing readable cache is tightened and refreshed", async () => {
 			await writeFile(cache, JSON.stringify([{ id: "old-model" }]));
@@ -76,9 +260,11 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 				await chmod(cache, 0o644);
 				assert.equal((await stat(cache)).mode & 0o777, 0o644);
 			}
-			globalThis.fetch = async () => new Response(JSON.stringify({ data: [known] }));
+			globalThis.fetch = mockFetch({ catalog: () => new Response(JSON.stringify({ data: [known] })) }).fetchMock;
 			await run();
-			assert.deepEqual(JSON.parse(await readFile(cache, "utf8")), [known]);
+			const snapshot = JSON.parse(await readFile(cache, "utf8"));
+			assert.deepEqual(snapshot.models, [known]);
+			assert.deepEqual(snapshot.pricing.map((row: any) => row.id), ["morph-dsv41flash-abliterated", "morph-glm53-744b", "morph-kimik31"]);
 			if (process.platform !== "win32") assert.equal((await stat(cache)).mode & 0o777, 0o600);
 		});
 		await t.test("Windows cache branch creates and replaces content without POSIX chmod", async (windowsTest) => {
@@ -93,10 +279,10 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 				Object.defineProperty(process, "platform", { ...platform, value: "win32" });
 				await rm(cache);
 				await run();
-				assert.deepEqual(JSON.parse(await readFile(cache, "utf8")), [known]);
+				assert.deepEqual(JSON.parse(await readFile(cache, "utf8")).models, [known]);
 				await writeFile(cache, JSON.stringify([{ id: "old-model-with-longer-content" }]));
 				await run();
-				assert.deepEqual(JSON.parse(await readFile(cache, "utf8")), [known]);
+				assert.deepEqual(JSON.parse(await readFile(cache, "utf8")).models, [known]);
 			} finally {
 				Object.defineProperty(process, "platform", platform);
 				chmodMock.mock.restore();
@@ -105,10 +291,12 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 		for (const status of [401, 403]) {
 			await t.test(`HTTP ${status} withdraws cached models once the refresh is rejected`, { timeout: 2000 }, async () => {
 				registrations = [];
-				await writeFile(cache, JSON.stringify([known]));
+				await writeFile(cache, JSON.stringify({ models: [known], pricing: [] }));
 				let release!: () => void;
 				const gate = new Promise<void>((resolve) => { release = resolve; });
-				globalThis.fetch = async () => { await gate; return new Response("rejected", { status }); };
+				globalThis.fetch = mockFetch({
+					catalog: async () => { await gate; return new Response("rejected", { status }); },
+				}).fetchMock;
 				const { refresh } = await start();
 				assert.equal(registrations.length, 1, "the cached catalog registers without waiting for the network");
 				release();
@@ -119,50 +307,51 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 			await t.test(`HTTP ${status} without a cache registers no curated models`, async () => {
 				registrations = [];
 				await rm(cache);
-				globalThis.fetch = async () => new Response("rejected", { status });
+				globalThis.fetch = mockFetch({ catalog: () => new Response("rejected", { status }) }).fetchMock;
 				await run();
 				assert.deepEqual(registrations, []);
 				assert.match(warnings.at(-1)!, /Authentication failed/);
-				await writeFile(cache, JSON.stringify([known]));
+				await writeFile(cache, JSON.stringify({ models: [known], pricing: [] }));
 			});
 		}
 		await t.test("outage uses validated cache", async () => {
 			registrations = [];
-			globalThis.fetch = async () => { throw new TypeError("offline"); };
+			globalThis.fetch = mockFetch({ catalog: () => { throw new TypeError("offline"); } }).fetchMock;
 			await run();
-			assert.deepEqual(registrations[0].config.models.map((m: any) => m.id), [known.id]);
+			assert.deepEqual(ids(), [known.id]);
 			assert.match(warnings.at(-1)!, /Catalog refresh failed \(offline\); keeping cached models/);
 		});
 		await t.test("malformed live payload does not overwrite valid cache", async () => {
 			registrations = [];
-			globalThis.fetch = async () => new Response(JSON.stringify({ data: [null] }));
+			globalThis.fetch = mockFetch({ catalog: () => new Response(JSON.stringify({ data: [null] })) }).fetchMock;
 			await run();
-			assert.deepEqual(JSON.parse(await readFile(cache, "utf8")), [known]);
+			assert.deepEqual(JSON.parse(await readFile(cache, "utf8")).models, [known]);
 			assert.equal(registrations[0].config.models[0].id, known.id);
 		});
 		await t.test("malformed live and cached catalogs use curated fallback", async () => {
 			registrations = [];
 			await writeFile(cache, "[null]");
 			await run();
-			assert.equal(registrations[0].config.models.length, 5);
+			assert.equal(registrations[0].config.models.length, 7);
 			assert.ok(registrations[0].config.models.every((m: any) => m.cost.input > 0));
+			assert.ok(registrations[0].config.models.every((m: any) => !/unverified/.test(m.name)));
 		});
 		for (const unsupported of [[{ id: "unknown-paid" }], [{ id: "morph-v3-fast" }, { id: "morph-compactor" }]]) {
 			await t.test("live unsupported-only catalog does not advertise absent models", async () => {
 				registrations = [];
-				globalThis.fetch = async () => new Response(JSON.stringify({ data: unsupported }));
+				globalThis.fetch = mockFetch({ catalog: () => new Response(JSON.stringify({ data: unsupported })) }).fetchMock;
 				await run();
 				assert.deepEqual(registrations, []);
 			});
 			await t.test("cached unsupported-only catalog during outage does not advertise absent models", async () => {
 				registrations = [];
-				globalThis.fetch = async () => { throw new TypeError("offline"); };
+				globalThis.fetch = mockFetch({ catalog: () => { throw new TypeError("offline"); } }).fetchMock;
 				await run();
 				assert.deepEqual(registrations, []);
 			});
 			await t.test("rejected credentials cannot enable curated models with unsupported cache", async () => {
 				registrations = [];
-				globalThis.fetch = async () => new Response("denied", { status: 401 });
+				globalThis.fetch = mockFetch({ catalog: () => new Response("denied", { status: 401 }) }).fetchMock;
 				await run();
 				assert.deepEqual(registrations, []);
 			});
@@ -170,11 +359,11 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 		for (const payload of [[], { data: [] }]) {
 			await t.test("valid empty live and cached catalogs are authoritative", async () => {
 				registrations = [];
-				globalThis.fetch = async () => new Response(JSON.stringify(payload));
+				globalThis.fetch = mockFetch({ catalog: () => new Response(JSON.stringify(payload)) }).fetchMock;
 				await run();
 				assert.deepEqual(registrations, []);
-				assert.deepEqual(JSON.parse(await readFile(cache, "utf8")), []);
-				globalThis.fetch = async () => { throw new TypeError("offline"); };
+				assert.deepEqual(JSON.parse(await readFile(cache, "utf8")).models, []);
+				globalThis.fetch = mockFetch({ catalog: () => { throw new TypeError("offline"); } }).fetchMock;
 				await run();
 				assert.deepEqual(registrations, []);
 			});
@@ -182,16 +371,51 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 		await t.test("malformed payload shape without a valid cache uses curated fallback", async () => {
 			registrations = [];
 			await rm(cache);
-			globalThis.fetch = async () => new Response(JSON.stringify({ data: "invalid" }));
+			globalThis.fetch = mockFetch({ catalog: () => new Response(JSON.stringify({ data: "invalid" })) }).fetchMock;
 			await run();
-			assert.equal(registrations[0].config.models.length, 5);
+			assert.equal(registrations[0].config.models.length, 7);
+		});
+		await t.test("MORPH_INCLUDE_PRIVILEGED lists approval-gated models", async () => {
+			registrations = [];
+			process.env.MORPH_INCLUDE_PRIVILEGED = "1";
+			globalThis.fetch = mockFetch({
+				catalog: () => new Response(JSON.stringify({ data: [
+					{ id: "morph-dsv41flash-abliterated", supported_parameters: chatParams },
+					known,
+				] })),
+			}).fetchMock;
+			await run();
+			assert.deepEqual(ids(), ["morph-dsv41flash-abliterated", known.id]);
+			assert.equal(registrations[0].config.models[0].cost.input, 0.3);
+			delete process.env.MORPH_INCLUDE_PRIVILEGED;
+		});
+		await t.test("MORPH_INCLUDE_UNVERIFIED lists new chat models with zero cost", async () => {
+			registrations = [];
+			process.env.MORPH_INCLUDE_UNVERIFIED = "1";
+			const warningsBefore = warnings.length;
+			globalThis.fetch = mockFetch({
+				catalog: () => new Response(JSON.stringify({ data: [
+					{ id: "morph-dsv41flash-1017-fast", supported_parameters: chatParams },
+					{ id: "morph-compactor" },
+					known,
+				] })),
+			}).fetchMock;
+			await run();
+			assert.deepEqual(ids(), ["morph-dsv41flash-1017-fast", known.id]);
+			assert.equal(registrations.at(-1)!.config.models[0].cost.input, 0);
+			assert.match(registrations.at(-1)!.config.models[0].name, /unverified/);
+			assert.ok(
+				!warnings.slice(warningsBefore).some((w) => /unverified or alias catalog model/.test(w)),
+				"nothing is reported hidden once the opt-in is active",
+			);
+			delete process.env.MORPH_INCLUDE_UNVERIFIED;
 		});
 		await t.test("no credentials skips discovery", async () => {
 			registrations = [];
 			delete process.env.MORPH_API_KEY;
 			await rm(join(dir, "auth.json"));
 			let calls = 0;
-			globalThis.fetch = async () => { calls++; return new Response("[]"); };
+			globalThis.fetch = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
 			await run();
 			assert.equal(calls, 0);
 			assert.deepEqual(registrations, []);
@@ -201,6 +425,10 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 		console.warn = originalWarn;
 		if (originalKey === undefined) delete process.env.MORPH_API_KEY;
 		else process.env.MORPH_API_KEY = originalKey;
+		if (originalUnverified === undefined) delete process.env.MORPH_INCLUDE_UNVERIFIED;
+		else process.env.MORPH_INCLUDE_UNVERIFIED = originalUnverified;
+		if (originalPrivileged === undefined) delete process.env.MORPH_INCLUDE_PRIVILEGED;
+		else process.env.MORPH_INCLUDE_PRIVILEGED = originalPrivileged;
 		await rm(dir, { recursive: true, force: true });
 	}
 });

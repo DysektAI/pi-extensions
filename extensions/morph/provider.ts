@@ -2,162 +2,261 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { constants } from "node:fs";
 import { mkdir, open, readFile } from "fs/promises";
 import { dirname, join } from "path";
-import { type CacheFirstResult, registerCacheFirst, warnStaleCatalog } from "../_shared/cache-first.ts";
+import { isDisposedRuntimeError, warnStaleCatalog } from "../_shared/cache-first.ts";
 
 /**
  * Morph (Morphllm) provider for pi — https://morphllm.com
  *
- * Morph serves Open-weight "Fast Models" (Kimi K3, GLM-5.3, GLM-5.3-Flash,
- * DeepSeek V4(.1) Flash, GLM-5.2) plus specialized tool models (Fast Apply
- * v3, Compact, WarpGrep) over an OpenAI-compatible API at
- * https://api.morphllm.com/v1. This extension fetches GET /models at startup
- * and registers the catalog under the `morph` provider.
+ * Morph serves open-weight "Fast Models" (Kimi K3.1 Pro, GLM-5.3, GLM-5.3-Flash,
+ * DeepSeek V4.1 Flash, Amazon Ergo, Qwen4 35B A3B) plus specialized tool models
+ * (Fast Apply v3, Compact, WarpGrep, Transcribe) over an OpenAI-compatible API
+ * at https://api.morphllm.com/v1.
  *
- * Fast Apply / Compact / WarpGrep are single-purpose tools with built-in
- * prompt formats (NOT chat agents) and are excluded from the chat catalog.
- * Newly discovered IDs are excluded until their pricing and capabilities are verified.
+ * Two sources of truth, fetched in parallel at startup and cached together:
+ * 1. `GET /v1/models` (authenticated) — which model IDs this key may address.
+ * 2. `GET https://www.morphllm.com/api/models/json?prices=list` (public) — names,
+ *    context windows, output caps, input modalities and per-Mtok list prices.
+ *    `/v1/models` carries none of that, so prices must never come from a
+ *    hardcoded table alone (that table drifted: GLM-5.3 was 1.19/3.74 in code
+ *    while the feed and invoices said 1.68/5.28).
  *
- * Auth: the key that successfully fetched the catalog is the one registered
- * for chat, so discovery and requests stay consistent. `readApiKey` checks
- * `auth.json` first (`{"morph": {"type": "api_key", "key": "sk-..."}}` or a
- * bare string), then `$MORPH_API_KEY`.
+ * MODEL_META is therefore a *classification* table, not a price list: it records
+ * which IDs are chat agents, their curated display name, input modalities, which
+ * `reasoning_effort` values the live API rejects, and whether an ID needs
+ * organization approval. Its prices are a last-resort snapshot for offline use,
+ * refreshed from the feed above (snapshot taken 2026-12).
+ *
+ * What gets registered:
+ * - Curated chat models present in the catalog. Privileged (approval-gated)
+ *   models are skipped unless MORPH_INCLUDE_PRIVILEGED=1, because an unapproved
+ *   key gets HTTP 403 on every request.
+ * - Catalog IDs with no curation entry are skipped — including provider aliases
+ *   (`kimi-latest`, `deepseek-flash-latest`, `deepseek/deepseek-v4-flash*`) that
+ *   silently re-point at a new model and would break cost accounting, and
+ *   unpriced latency tiers (`morph-dsv41flash-1017-fast`, `-1017-ultrafast`)
+ *   whose per-token rate is unpublished. Set MORPH_INCLUDE_UNVERIFIED=1 to list
+ *   them anyway; they register with cost 0 and an "(unverified)" name suffix.
+ *   Only IDs whose catalog entry advertises tool calling are eligible, which
+ *   keeps Fast Apply / Compact / WarpGrep / Transcribe / `auto` out of `/model`.
+ *
+ * Auth: the key that successfully fetched the catalog is the one registered for
+ * chat, so discovery and requests stay consistent. `readApiKey` checks
+ * `auth.json` first (`{"morph": {"type": "api_key", "key": "sk-..."}}` or a bare
+ * string), then `$MORPH_API_KEY`.
  *
  * Resilience:
- * - The last-known model list cached on disk registers immediately and a
- *   background fetch replaces it (see _shared/cache-first.ts); only a cold
- *   cache waits for the network. A rejected key withdraws the provider.
+ * - The last-known snapshot cached on disk registers immediately and a
+ *   background fetch replaces it; only a cold cache waits for the network. A
+ *   rejected key withdraws the provider.
  * - If neither the fetch nor the cache yields a catalog, a curated fallback
- *   list (Fast Models from docs.morphllm.com) is registered so the provider
- *   is immediately usable; pricing there is a snapshot and the catalog fetch
- *   is authoritative.
+ *   list is registered so the provider stays usable.
  *
- * Live-verified against api.morphllm.com (2026-09):
+ * Live-verified against api.morphllm.com (2026-12):
  * - streaming works with stream_options.include_usage (usage on final chunk)
- * - reasoning_effort accepts none/minimal/low/medium/high/xhigh/max — exactly
- *   pi's native levels (off maps to none)
+ * - reasoning_effort: GLM/DeepSeek/Ergo/Qwen4 accept none|minimal|low|medium|
+ *   high|xhigh|max; the Kimi family rejects `minimal` (HTTP 400); Qwen4 also
+ *   rejects `none`. Rejections are recorded per model in MODEL_META.rejects.
  * - OpenAI function tool calling works (finish_reason "tool_calls")
- * - max_tokens up to 32768 accepted on Fast Models
+ * - max_tokens up to 32768 accepted; generation is capped there, so pi requests
+ *   32768 even though the feed advertises a larger max output length
  * - session affinity: x-session-id / x-client-request-id headers + OpenAI
  *   prompt_cache_key are honored for automatic prefix caching
+ * - catalog IDs prefixed `deepseek/…` and the `-latest` aliases resolve to a
+ *   Fast Model and bill at that model's rates
  */
 
 const BASE_URL = (process.env.MORPH_BASE_URL ?? "https://api.morphllm.com/v1").replace(/\/+$/, "");
+const PRICING_URL = process.env.MORPH_PRICING_URL ?? "https://www.morphllm.com/api/models/json?prices=list";
 const FETCH_TIMEOUT_MS = Number(process.env.MORPH_MODELS_TIMEOUT_MS ?? 10000);
-const USER_AGENT = "morph-pi/1.0";
+const USER_AGENT = "morph-pi/1.1";
 
-interface CatalogModel {
+/** Generation cap observed on the fleet; the feed's output length is the model ceiling, not a served budget. */
+const MAX_OUTPUT_CAP = 32_768;
+const DEFAULT_CONTEXT = 1_048_576;
+
+export type Modality = "text" | "image";
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+export interface CatalogModel {
 	id: string;
 	name?: string;
 	owned_by?: string;
 	supported_parameters?: string[];
 }
 
-/** Curated metadata per model id: display name, cost $/Mtok, capabilities. */
-interface ModelMeta {
-	name: string;
+/** Normalized pricing row: USD per million tokens plus the limit/modality facts the catalog omits. */
+export interface PriceInfo {
 	input: number;
 	output: number;
-	cacheRead?: number;
-	cacheWrite?: number;
+	cacheRead: number;
+	cacheWrite: number;
 	contextWindow?: number;
 	maxTokens?: number;
-	input_types?: ("text" | "image")[];
+	inputTypes?: Modality[];
 	reasoning?: boolean;
 }
 
-// Pricing snapshot from morphllm.com/pricing + docs.morphllm.com (2026-09).
-// The catalog fetch is authoritative for which models exist; this table is
-// authoritative for names/prices/limits because GET /models carries neither.
+export interface PricingRow extends PriceInfo {
+	id: string;
+}
+
+export type PricingIndex = Readonly<Record<string, PriceInfo>>;
+
+export interface Snapshot {
+	models: CatalogModel[];
+	pricing: PricingRow[];
+}
+
+/** Curated, non-price facts per model id. */
+interface ModelMeta {
+	name: string;
+	/** $/Mtok snapshot used only when the pricing feed has no row for this id. */
+	pricing: { input: number; output: number; cacheRead?: number; cacheWrite?: number };
+	contextWindow?: number;
+	inputTypes?: Modality[];
+	/** reasoning_effort values the live API rejects for this model (verified by probing). */
+	rejects?: ThinkingLevel[];
+	/** Requires organization approval; an unapproved key gets HTTP 403. */
+	privileged?: boolean;
+}
+
+// Prices below mirror https://www.morphllm.com/api/models/json?prices=list (2026-12);
+// the feed is authoritative and overrides every value here when reachable.
 const MODEL_META: Record<string, ModelMeta> = {
 	// --- Fast Models (docs.morphllm.com/sdk/components/fast-models) ---
+	"morph-kimik31": {
+		name: "Kimi K3.1 Pro",
+		pricing: { input: 2.5, output: 14.0, cacheRead: 0.29 },
+		contextWindow: DEFAULT_CONTEXT,
+		inputTypes: ["text", "image"],
+		rejects: ["minimal"],
+	},
 	"morph-kimik3": {
 		name: "Kimi K3 2.8T",
-		input: 2.5,
-		output: 14.0,
-		cacheRead: 0.29,
-		contextWindow: 1_000_000,
-		maxTokens: 32_768,
-		input_types: ["text", "image"],
-		reasoning: true,
+		pricing: { input: 2.5, output: 14.0, cacheRead: 0.29 },
+		contextWindow: DEFAULT_CONTEXT,
+		inputTypes: ["text", "image"],
+		rejects: ["minimal"],
 	},
 	"morph-kimik3-fast": {
 		name: "Kimi K3 2.8T (latency-tuned)",
-		input: 6.0,
-		output: 22.5,
-		cacheRead: 0.6,
-		contextWindow: 1_000_000,
-		maxTokens: 32_768,
-		input_types: ["text", "image"],
-		reasoning: true,
+		pricing: { input: 6.0, output: 22.5, cacheRead: 0.6 },
+		contextWindow: DEFAULT_CONTEXT,
+		inputTypes: ["text", "image"],
+		rejects: ["minimal"],
 	},
 	"morph-glm53-744b": {
 		name: "GLM-5.3 744B",
-		input: 1.19,
-		output: 3.74,
-		cacheRead: 0.1955,
-		contextWindow: 1_000_000,
-		maxTokens: 32_768,
-		reasoning: true,
-	},
-	"morph-glm53flash": {
-		name: "GLM-5.3-Flash",
-		input: 0.1,
-		output: 0.35,
-		cacheRead: 0.02,
-		contextWindow: 1_000_000,
-		maxTokens: 32_768,
-		reasoning: true,
-		input_types: ["text", "image"],
-	},
-	"morph-dsv41flash": {
-		name: "DeepSeek V4.1 Flash",
-		input: 0.3,
-		output: 1.2,
-		contextWindow: 1_000_000,
-		maxTokens: 32_768,
-		reasoning: true, // enabled by default; reasoning_effort: none disables
-		input_types: ["text", "image"],
-	},
-	"morph-dsv4flash": {
-		name: "DeepSeek V4 Flash",
-		input: 0.1420,
-		output: 0.3996,
-		cacheRead: 0.0359,
-		contextWindow: 1_000_000,
-		maxTokens: 32_768,
-		reasoning: true,
-	},
-	"morph-dsv4flash-0731": {
-		name: "DeepSeek V4 Flash 0731",
-		input: 0.1420,
-		output: 0.3996,
-		cacheRead: 0.0359,
-		contextWindow: 1_000_000,
-		maxTokens: 32_768,
-		reasoning: true,
+		pricing: { input: 1.68, output: 5.28, cacheRead: 0.312 },
+		contextWindow: DEFAULT_CONTEXT,
 	},
 	"morph-glm52-744b": {
 		name: "GLM-5.2 744B",
-		input: 1.1,
-		output: 4.1,
-		cacheRead: 0.2,
-		contextWindow: 1_000_000,
-		maxTokens: 32_768,
-		reasoning: true,
+		pricing: { input: 1.68, output: 5.28, cacheRead: 0.312 },
+		contextWindow: DEFAULT_CONTEXT,
 	},
-
+	"morph-glm53flash": {
+		name: "GLM-5.3-Flash",
+		pricing: { input: 0.18, output: 0.6, cacheRead: 0.036 },
+		contextWindow: DEFAULT_CONTEXT,
+		inputTypes: ["text", "image"],
+	},
+	"morph-dsv41flash": {
+		name: "DeepSeek V4.1 Flash",
+		pricing: { input: 0.12, output: 0.8, cacheRead: 0.008 },
+		contextWindow: DEFAULT_CONTEXT,
+		inputTypes: ["text", "image"],
+	},
+	"morph-dsv41flash-1017": {
+		name: "DeepSeek V4.1 Flash 1017",
+		pricing: { input: 0.12, output: 0.8, cacheRead: 0.008 },
+		contextWindow: DEFAULT_CONTEXT,
+		inputTypes: ["text", "image"],
+	},
+	"morph-dsv4flash": {
+		name: "DeepSeek V4 Flash",
+		pricing: { input: 0.141953125, output: 0.399625, cacheRead: 0.0359375 },
+		contextWindow: DEFAULT_CONTEXT,
+	},
+	"morph-dsv4flash-0731": {
+		name: "DeepSeek V4 Flash 0731",
+		pricing: { input: 0.141953125, output: 0.399625, cacheRead: 0.0359375 },
+		contextWindow: DEFAULT_CONTEXT,
+	},
+	"morph-ergo": {
+		name: "Amazon Ergo",
+		pricing: { input: 1.0, output: 3.0, cacheRead: 0.03 },
+		contextWindow: DEFAULT_CONTEXT,
+	},
+	"morph-qwen4-35b-a3b": {
+		name: "Qwen4 35B A3B",
+		pricing: { input: 0.06, output: 0.36, cacheRead: 0.003 },
+		contextWindow: DEFAULT_CONTEXT,
+		inputTypes: ["text", "image"],
+		rejects: ["off", "minimal"],
+	},
+	// --- Approval-gated variants (HTTP 403 without organization approval) ---
+	"morph-dsv41flash-abliterated": {
+		name: "DeepSeek V4.1 Flash Abliterated",
+		pricing: { input: 0.3, output: 1.2, cacheRead: 0.03 },
+		contextWindow: DEFAULT_CONTEXT,
+		inputTypes: ["text", "image"],
+		privileged: true,
+	},
+	"morph-kimik3-abliterated": {
+		name: "Kimi K3.1 Pro Abliterated",
+		pricing: { input: 5.0, output: 28.0, cacheRead: 0.58 },
+		contextWindow: DEFAULT_CONTEXT,
+		rejects: ["minimal"],
+		privileged: true,
+	},
+	"morph-ergo-abliterated": {
+		name: "Amazon Ergo Abliterated",
+		pricing: { input: 2.0, output: 6.0, cacheRead: 0.06 },
+		contextWindow: DEFAULT_CONTEXT,
+		privileged: true,
+	},
 };
 
+/** Curated list registered when neither the network nor the cache yields a catalog. */
 const FALLBACK_META_IDS = [
+	"morph-kimik31",
 	"morph-kimik3",
 	"morph-glm53-744b",
 	"morph-glm53flash",
 	"morph-dsv41flash",
-	"morph-dsv4flash-0731",
+	"morph-ergo",
+	"morph-qwen4-35b-a3b",
 ];
 
-const DEFAULT_CONTEXT = 1_000_000;
-const DEFAULT_MAX_TOKENS = 32_768;
+const DEFAULT_EFFORT_MAP: Record<ThinkingLevel, string | null> = {
+	off: "none",
+	minimal: "minimal",
+	low: "low",
+	medium: "medium",
+	high: "high",
+	xhigh: "xhigh",
+	max: "max",
+};
+
+export interface IncludeOptions {
+	includeUnverified: boolean;
+	includePrivileged: boolean;
+}
+
+export const DEFAULT_INCLUDE: IncludeOptions = { includeUnverified: false, includePrivileged: false };
+
+/** `MORPH_INCLUDE_*` flags: unset/0/false disables, anything else enables. */
+function envFlag(name: string): boolean {
+	const raw = process.env[name];
+	if (raw === undefined) return false;
+	const value = raw.trim().toLowerCase();
+	return value !== "" && value !== "0" && value !== "false" && value !== "no" && value !== "off";
+}
+
+export function readIncludeOptions(): IncludeOptions {
+	return { includeUnverified: envFlag("MORPH_INCLUDE_UNVERIFIED"), includePrivileged: envFlag("MORPH_INCLUDE_PRIVILEGED") };
+}
 
 /** Resolve the Morph API key. auth.json first, then $MORPH_API_KEY. */
 async function readApiKey(agentDir: string): Promise<string | undefined> {
@@ -181,11 +280,316 @@ function parseCatalog(payload: unknown): CatalogModel[] | undefined {
 	if (!entries || !entries.every((entry) => entry && typeof entry === "object" &&
 		typeof entry.id === "string" && entry.id.trim().length > 0 &&
 		(entry.name === undefined || typeof entry.name === "string"))) return undefined;
-	return entries.map(({ id, name }) => ({ id, ...(name === undefined ? {} : { name }) }));
+	return entries.map(({ id, name, supported_parameters }) => ({
+		id,
+		...(name === undefined ? {} : { name }),
+		...(Array.isArray(supported_parameters)
+			? { supported_parameters: supported_parameters.filter((p: unknown): p is string => typeof p === "string") }
+			: {}),
+	}));
 }
 
 export function extractModels(payload: unknown): CatalogModel[] {
 	return parseCatalog(payload) ?? [];
+}
+
+interface ModalityEntry {
+	type?: unknown;
+	pricing?: unknown;
+	supported_inputs?: unknown;
+	max_length?: unknown;
+	supported_parameters?: unknown;
+}
+
+function asModalities(value: unknown): ModalityEntry[] {
+	return Array.isArray(value) ? value.filter((entry): entry is ModalityEntry => !!entry && typeof entry === "object") : [];
+}
+
+function asNumber(value: unknown): number | undefined {
+	if (typeof value === "number" && Number.isFinite(value)) return value;
+	if (typeof value === "string" && value.trim() !== "") {
+		const parsed = Number(value);
+		if (Number.isFinite(parsed)) return parsed;
+	}
+	return undefined;
+}
+
+/** USD per token → USD per Mtok, rounded to 6 decimals so comparisons stay stable. */
+function perMillion(costUsd: number): number {
+	return Math.round(costUsd * 1e6 * 1e6) / 1e6;
+}
+
+function pricingFor(modalities: ModalityEntry[], type: "prompt" | "completion" | "cached_prompt" | "cache_write"): number | undefined {
+	for (const modality of modalities) {
+		if (!Array.isArray(modality.pricing)) continue;
+		for (const entry of modality.pricing) {
+			if (!entry || typeof entry !== "object") continue;
+			const { type: kind, cost_usd } = entry as { type?: unknown; cost_usd?: unknown };
+			if (kind !== type) continue;
+			const cost = asNumber(cost_usd);
+			if (cost !== undefined) return perMillion(cost);
+		}
+	}
+	return undefined;
+}
+
+function limitFor(modalities: ModalityEntry[], field: "supported_inputs" | "max_length"): number | undefined {
+	let best: number | undefined;
+	for (const modality of modalities) {
+		const source = modality[field];
+		if (!source || typeof source !== "object") continue;
+		const raw = field === "supported_inputs"
+			? (source as { max_context_length?: unknown }).max_context_length
+			: source;
+		const value = raw && typeof raw === "object" ? asNumber((raw as { value?: unknown }).value) : asNumber(raw);
+		if (value !== undefined && (best === undefined || value > best)) best = value;
+	}
+	return best;
+}
+
+/** Local reasoning support only: the feed marks it on each output modality. */
+function supportsReasoning(modalities: ModalityEntry[]): boolean {
+	for (const modality of modalities) {
+		const params = modality.supported_parameters;
+		if (params && typeof params === "object" && "reasoning" in (params as Record<string, unknown>)) return true;
+	}
+	return false;
+}
+
+/**
+ * A normalized row (as written to the cache) keeps its values; a feed row is
+ * converted from per-token USD to per-Mtok USD.
+ */
+function normalizePricingRow(entry: unknown): PricingRow | undefined {
+	if (!entry || typeof entry !== "object") return undefined;
+	const record = entry as Record<string, unknown>;
+	if (typeof record.id !== "string" || record.id.trim() === "") return undefined;
+	const cachedInput = asNumber(record.input);
+	const cachedOutput = asNumber(record.output);
+	if (cachedInput === undefined || cachedOutput === undefined) return undefined;
+	const inputTypes: Modality[] = [];
+	if (Array.isArray(record.inputTypes)) {
+		for (const type of record.inputTypes) {
+			if ((type === "text" || type === "image") && !inputTypes.includes(type)) inputTypes.push(type);
+		}
+	}
+	if (!inputTypes.includes("text")) inputTypes.unshift("text");
+	const contextWindow = asNumber(record.contextWindow);
+	const maxTokens = asNumber(record.maxTokens);
+	return {
+		id: record.id.trim(),
+		input: cachedInput,
+		output: cachedOutput,
+		cacheRead: asNumber(record.cacheRead) ?? 0,
+		cacheWrite: asNumber(record.cacheWrite) ?? 0,
+		...(contextWindow === undefined ? {} : { contextWindow }),
+		...(maxTokens === undefined ? {} : { maxTokens }),
+		inputTypes,
+		...(record.reasoning === true ? { reasoning: true } : {}),
+	};
+}
+
+/**
+ * Normalize the public pricing feed into rows. Rows without both a prompt and a
+ * completion price are not metered chat models (Reflex, Transcribe) and are
+ * dropped. Rows that are already normalized (a cache round-trip) pass through.
+ */
+export function extractPricing(payload: unknown): PricingRow[] {
+	const entries = Array.isArray(payload) ? payload
+		: payload && typeof payload === "object" && "data" in payload && Array.isArray(payload.data)
+			? payload.data : undefined;
+	if (!entries) return [];
+	const rows: PricingRow[] = [];
+	for (const entry of entries) {
+		const normalized = normalizePricingRow(entry);
+		if (normalized) {
+			rows.push(normalized);
+			continue;
+		}
+		if (!entry || typeof entry !== "object") continue;
+		const record = entry as { id?: unknown; is_ready?: unknown; input_modalities?: unknown; output_modalities?: unknown };
+		if (typeof record.id !== "string" || record.id.trim() === "") continue;
+		if (record.is_ready === false) continue;
+		const inputs = asModalities(record.input_modalities);
+		const outputs = asModalities(record.output_modalities);
+		const input = pricingFor(inputs, "prompt");
+		const output = pricingFor(outputs, "completion");
+		if (input === undefined || output === undefined) continue;
+		const inputTypes: Modality[] = [];
+		for (const modality of inputs) {
+			if (modality.type === "text" || modality.type === "image") {
+				if (!inputTypes.includes(modality.type)) inputTypes.push(modality.type);
+			}
+		}
+		if (!inputTypes.includes("text")) inputTypes.unshift("text");
+		const contextWindow = limitFor(inputs, "supported_inputs");
+		const maxTokens = limitFor(outputs, "max_length");
+		rows.push({
+			id: record.id.trim(),
+			input,
+			output,
+			cacheRead: pricingFor(inputs, "cached_prompt") ?? 0,
+			cacheWrite: pricingFor(inputs, "cache_write") ?? 0,
+			...(contextWindow === undefined ? {} : { contextWindow }),
+			...(maxTokens === undefined ? {} : { maxTokens }),
+			inputTypes,
+			reasoning: supportsReasoning(outputs),
+		});
+	}
+	return rows.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+}
+
+export function indexPricing(rows: PricingRow[]): PricingIndex {
+	const index: Record<string, PriceInfo> = {};
+	for (const { id, ...rest } of rows) {
+		if (!Object.hasOwn(index, id)) index[id] = rest;
+	}
+	return index;
+}
+
+/** Catalog entries advertise tool calling only for chat agents, never for apply/compact/transcribe models. */
+function isChatCapable(model: CatalogModel): boolean {
+	return Array.isArray(model.supported_parameters) && model.supported_parameters.includes("tools");
+}
+
+function thinkingLevelMap(rejects: ThinkingLevel[] | undefined): Record<ThinkingLevel, string | null> {
+	const map = { ...DEFAULT_EFFORT_MAP };
+	for (const level of rejects ?? []) map[level] = null;
+	return map;
+}
+
+function compat() {
+	return {
+		// Morph runs a custom inference stack; don't send OpenAI-only fields.
+		supportsStore: false,
+		supportsDeveloperRole: false,
+		// reasoning_effort verified live (per-model rejections handled in thinkingLevelMap)
+		supportsReasoningEffort: true,
+		// Morph documents max_tokens (not max_completion_tokens)
+		maxTokensField: "max_tokens" as const,
+		// Morph advertises prompt_cache_key / x-session-id for prefix-cache
+		// affinity; pi sends them only when sessionAffinityFormat is "openai".
+		sessionAffinityFormat: "openai" as const,
+		sendSessionAffinityHeaders: true,
+	};
+}
+
+function baseModel(id: string, name: string, cost: { input: number; output: number; cacheRead: number; cacheWrite: number }) {
+	return {
+		id,
+		name,
+		contextWindow: DEFAULT_CONTEXT,
+		maxTokens: MAX_OUTPUT_CAP,
+		cost,
+		compat: compat(),
+	};
+}
+
+/**
+ * Map one catalog entry to a pi model.
+ * `undefined` means "do not list": uncurated ID without the opt-in, or an
+ * approval-gated model without the privileged opt-in.
+ */
+export function toPiModel(
+	model: CatalogModel,
+	pricing: PricingIndex = {},
+	options: IncludeOptions = DEFAULT_INCLUDE,
+) {
+	const id = model.id;
+	const curated = Object.hasOwn(MODEL_META, id) ? MODEL_META[id] : undefined;
+	const feed = Object.hasOwn(pricing, id) ? pricing[id] : undefined;
+
+	if (!curated) {
+		if (!options.includeUnverified || !isChatCapable(model)) return undefined;
+		const label = model.name?.trim() || id;
+		const reasoning = feed?.reasoning ?? model.supported_parameters?.includes("reasoning") ?? false;
+		return {
+			...baseModel(id, `${label} (Morph, unverified)`, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }),
+			reasoning,
+			thinkingLevelMap: reasoning ? thinkingLevelMap(undefined) : undefined,
+			input: (["text"] as Modality[]),
+			contextWindow: feed?.contextWindow ?? DEFAULT_CONTEXT,
+			maxTokens: Math.min(feed?.maxTokens ?? MAX_OUTPUT_CAP, MAX_OUTPUT_CAP),
+		};
+	}
+
+	if (curated.privileged && !options.includePrivileged) return undefined;
+
+	const cost = {
+		input: feed?.input ?? curated.pricing.input,
+		output: feed?.output ?? curated.pricing.output,
+		cacheRead: feed?.cacheRead ?? curated.pricing.cacheRead ?? 0,
+		cacheWrite: feed?.cacheWrite ?? curated.pricing.cacheWrite ?? 0,
+	};
+	const inputTypes = feed?.inputTypes ?? curated.inputTypes ?? (["text"] as Modality[]);
+	const reasoning = feed?.reasoning ?? true;
+	return {
+		...baseModel(id, `${curated.name} (Morph)`, cost),
+		reasoning,
+		thinkingLevelMap: reasoning ? thinkingLevelMap(curated.rejects) : undefined,
+		input: (inputTypes.includes("image") ? ["text", "image"] : ["text"]) as Modality[],
+		contextWindow: feed?.contextWindow ?? curated.contextWindow ?? DEFAULT_CONTEXT,
+		maxTokens: Math.min(feed?.maxTokens ?? MAX_OUTPUT_CAP, MAX_OUTPUT_CAP),
+	};
+}
+
+/** Names of catalog IDs that were deliberately left out, split by reason. */
+function excluded(catalog: CatalogModel[], options: IncludeOptions): { privileged: string[]; unverified: string[] } {
+	const privileged: string[] = [];
+	const unverified: string[] = [];
+	for (const model of catalog) {
+		const curated = Object.hasOwn(MODEL_META, model.id) ? MODEL_META[model.id] : undefined;
+		if (!curated) {
+			if (!options.includeUnverified && isChatCapable(model)) unverified.push(model.id);
+			continue;
+		}
+		if (curated.privileged && !options.includePrivileged) privileged.push(model.id);
+	}
+	return { privileged, unverified };
+}
+
+/** Informational warnings are announced once per process; pi can load a provider more than once per session. */
+const announced = new Set<string>();
+
+function warnOnce(message: string): void {
+	if (announced.has(message)) return;
+	announced.add(message);
+	console.warn(message);
+}
+
+function register(pi: ExtensionAPI, apiKey: string, snapshot: Snapshot, options: IncludeOptions): void {
+	const pricing = indexPricing(snapshot.pricing);
+	const seen = new Set<string>();
+	const models = snapshot.models.flatMap((model) => {
+		if (seen.has(model.id)) return [];
+		const mapped = toPiModel(model, pricing, options);
+		if (!mapped) return [];
+		seen.add(model.id);
+		return [mapped];
+	});
+	const skipped = excluded(snapshot.models, options);
+	if (skipped.privileged.length > 0) {
+		warnOnce(`[morph-provider] Hidden ${skipped.privileged.length} approval-gated model(s): ${skipped.privileged.join(", ")}. Set MORPH_INCLUDE_PRIVILEGED=1 once your organization is approved.`);
+	}
+	if (skipped.unverified.length > 0) {
+		warnOnce(`[morph-provider] Hidden ${skipped.unverified.length} unverified or alias catalog model(s): ${skipped.unverified.join(", ")}. Set MORPH_INCLUDE_UNVERIFIED=1 to list them with unknown pricing.`);
+	}
+	if (models.length === 0) {
+		pi.unregisterProvider("morph");
+		warnOnce("[morph-provider] Catalog has no verified chat models; Morph models will not be listed.");
+		return;
+	}
+	pi.registerProvider("morph", {
+		name: "Morph",
+		baseUrl: BASE_URL,
+		// Same credential that successfully fetched this catalog so discovery
+		// and chat stay consistent; auth.json works without a shell env var.
+		apiKey,
+		api: "openai-completions",
+		authHeader: true,
+		headers: { "User-Agent": USER_AGENT },
+		models,
+	});
 }
 
 class CatalogHttpError extends Error {
@@ -207,8 +611,29 @@ async function fetchModels(apiKey: string): Promise<CatalogModel[]> {
 	return models;
 }
 
+/**
+ * Limits and list prices. Public endpoint, so a failure must not fail discovery:
+ * MODEL_META's snapshot prices take over for that session.
+ */
+async function fetchPricing(): Promise<PricingRow[]> {
+	const response = await fetch(PRICING_URL, {
+		headers: { "User-Agent": USER_AGENT },
+		signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+	});
+	if (!response.ok) throw new Error(`HTTP ${response.status}`);
+	return extractPricing(await response.json());
+}
+
+async function fetchSnapshot(apiKey: string): Promise<Snapshot> {
+	const [models, pricing] = await Promise.all([
+		fetchModels(apiKey),
+		fetchPricing().catch(() => [] as PricingRow[]),
+	]);
+	return { models, pricing };
+}
+
 /** Best-effort cache write; never throws (a cache failure must not break pi). */
-async function writeCache(models: CatalogModel[], path: string): Promise<void> {
+async function writeSnapshot(snapshot: Snapshot, path: string): Promise<void> {
 	try {
 		await mkdir(dirname(path), { recursive: true, mode: 0o700 });
 		// Preserve contents until permissions are private; do not use append mode,
@@ -221,7 +646,7 @@ async function writeCache(models: CatalogModel[], path: string): Promise<void> {
 			// successfully before any sensitive catalog contents are written.
 			if (process.platform !== "win32") await file.chmod(0o600);
 			await file.truncate(0);
-			await file.writeFile(JSON.stringify(models), "utf8");
+			await file.writeFile(JSON.stringify(snapshot), "utf8");
 		} finally {
 			await file.close();
 		}
@@ -230,86 +655,25 @@ async function writeCache(models: CatalogModel[], path: string): Promise<void> {
 	}
 }
 
-async function loadCache(path: string): Promise<CatalogModel[] | undefined> {
+/** Accepts the current `{ models, pricing }` shape and the legacy bare-catalog array. */
+export function parseSnapshot(payload: unknown): Snapshot | undefined {
+	const models = parseCatalog(payload);
+	if (models) return { models, pricing: [] };
+	if (payload && typeof payload === "object" && "models" in payload) {
+		const record = payload as { models?: unknown; pricing?: unknown };
+		const nested = parseCatalog(record.models);
+		if (!nested) return undefined;
+		return { models: nested, pricing: extractPricing(record.pricing) };
+	}
+	return undefined;
+}
+
+async function loadSnapshot(path: string): Promise<Snapshot | undefined> {
 	try {
-		const content = await readFile(path, "utf8");
-		return parseCatalog(JSON.parse(content));
+		return parseSnapshot(JSON.parse(await readFile(path, "utf8")));
 	} catch {
 		return undefined;
 	}
-}
-
-export function toPiModel(model: CatalogModel) {
-	const meta = Object.hasOwn(MODEL_META, model.id) ? MODEL_META[model.id] : undefined;
-	if (!meta) return undefined;
-	return {
-		id: model.id,
-		name: `${meta.name} (Morph)`,
-		reasoning: meta?.reasoning ?? false,
-		// Morph's reasoning_effort accepts exactly pi's native level names.
-		thinkingLevelMap: meta?.reasoning
-			? {
-					off: "none",
-					minimal: "minimal",
-					low: "low",
-					medium: "medium",
-					high: "high",
-					xhigh: "xhigh",
-					max: "max",
-				}
-			: undefined,
-		input: meta?.input_types ?? (["text"] as ("text" | "image")[]),
-		contextWindow: meta?.contextWindow ?? DEFAULT_CONTEXT,
-		maxTokens: meta?.maxTokens ?? DEFAULT_MAX_TOKENS,
-		cost: {
-			input: meta.input,
-			output: meta.output,
-			cacheRead: meta?.cacheRead ?? 0,
-			cacheWrite: meta?.cacheWrite ?? 0,
-		},
-		compat: {
-			// Morph runs a custom inference stack; don't send OpenAI-only fields.
-			supportsStore: false,
-			supportsDeveloperRole: false,
-			// reasoning_effort verified live (none/minimal/low/medium/high/xhigh/max)
-			supportsReasoningEffort: true,
-			// Morph documents max_tokens (not max_completion_tokens)
-			maxTokensField: "max_tokens" as const,
-			// Morph advertises prompt_cache_key / x-session-id for prefix-cache
-			// affinity; pi sends them only when sessionAffinityFormat is "openai".
-			sessionAffinityFormat: "openai" as const,
-			sendSessionAffinityHeaders: true,
-		},
-	};
-}
-
-/** Catalog-shaped fallback so `toPiModel` maps them like fetched models. */
-function fallbackModels(): CatalogModel[] {
-	return FALLBACK_META_IDS.map((id) => ({ id, owned_by: "morph" }));
-}
-
-function register(pi: ExtensionAPI, apiKey: string, models: CatalogModel[]): void {
-	const mapModels = (catalog: CatalogModel[]) => catalog.flatMap((model) => {
-		const mapped = toPiModel(model);
-		return mapped ? [mapped] : [];
-	});
-	const mapped = mapModels(models);
-	if (mapped.length === 0) {
-		pi.unregisterProvider("morph");
-		console.warn("[morph-provider] Catalog has no verified chat models; Morph models will not be listed.");
-		return;
-	}
-	pi.registerProvider("morph", {
-		name: "Morph",
-		baseUrl: BASE_URL,
-		// Same credential that successfully fetched this catalog so discovery
-		// and chat stay consistent; auth.json works without a shell env var.
-		apiKey,
-		api: "openai-completions",
-		authHeader: true,
-		headers: { "User-Agent": USER_AGENT },
-		models: mapped,
-	});
 }
 
 const isAuthFailure = (error: unknown): boolean =>
@@ -320,20 +684,48 @@ function warnAuthFailure(error: unknown): void {
 	console.warn(`[morph-provider] Authentication failed (${reason}); update the morph entry in auth.json or MORPH_API_KEY. Morph models will not be listed.`);
 }
 
-function registerColdFallback(pi: ExtensionAPI, apiKey: string, error: unknown): void {
+function registerColdFallback(pi: ExtensionAPI, apiKey: string, error: unknown, options: IncludeOptions): void {
 	const reason = error instanceof Error ? error.message : String(error);
 	if (isAuthFailure(error)) {
 		warnAuthFailure(error);
 		return;
 	}
-	register(pi, apiKey, fallbackModels());
-	console.warn(
+	register(pi, apiKey, { models: FALLBACK_META_IDS.map((id) => ({ id, owned_by: "morph" })), pricing: [] }, options);
+	warnOnce(
 		`[morph-provider] Model fetch failed (${reason}) and no cache is available; registered the curated fallback models. Check MORPH_BASE_URL (${BASE_URL}) and that the key is valid.`,
 	);
 }
 
-export async function morphProvider(pi: ExtensionAPI, agentDir: string): Promise<CacheFirstResult> {
+/** Background refresh: swap in a new snapshot only when it actually differs. */
+async function refreshInBackground(
+	pi: ExtensionAPI,
+	apiKey: string,
+	path: string,
+	previous: Snapshot,
+): Promise<void> {
+	try {
+		const fresh = await fetchSnapshot(apiKey);
+		await writeSnapshot(fresh, path);
+		if (JSON.stringify(fresh) !== JSON.stringify(previous)) register(pi, apiKey, fresh, readIncludeOptions());
+	} catch (error) {
+		try {
+			// A refresh that finishes after the runtime shut down has nothing left to update.
+			if (isDisposedRuntimeError(error)) return;
+			if (isAuthFailure(error)) {
+				pi.unregisterProvider("morph");
+				warnAuthFailure(error);
+				return;
+			}
+			warnStaleCatalog("morph-provider", error);
+		} catch {
+			// A reloaded extension's API is inactive; nothing is left to update.
+		}
+	}
+}
+
+export async function morphProvider(pi: ExtensionAPI, agentDir: string): Promise<{ refresh?: Promise<void> }> {
 	const path = join(agentDir, ".cache", "morph-models.json");
+	const options = readIncludeOptions();
 	const apiKey = await readApiKey(agentDir);
 	if (!apiKey) {
 		console.warn(
@@ -342,16 +734,18 @@ export async function morphProvider(pi: ExtensionAPI, agentDir: string): Promise
 		return {};
 	}
 
-	return registerCacheFirst({
-		loadCache: () => loadCache(path),
-		fetchFresh: () => fetchModels(apiKey),
-		saveCache: (models) => writeCache(models, path),
-		register: (models) => register(pi, apiKey, models),
-		onColdFailure: (error) => registerColdFallback(pi, apiKey, error),
-		onRefreshFailure: (error) => {
-			if (!isAuthFailure(error)) return warnStaleCatalog("morph-provider", error);
-			pi.unregisterProvider("morph");
-			warnAuthFailure(error);
-		},
-	});
+	const cached = await loadSnapshot(path);
+	if (cached) {
+		register(pi, apiKey, cached, options);
+		return { refresh: refreshInBackground(pi, apiKey, path, cached) };
+	}
+
+	try {
+		const fresh = await fetchSnapshot(apiKey);
+		await writeSnapshot(fresh, path);
+		register(pi, apiKey, fresh, options);
+	} catch (error) {
+		registerColdFallback(pi, apiKey, error, options);
+	}
+	return {};
 }
