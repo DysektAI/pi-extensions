@@ -19,7 +19,6 @@ test("uses only the selected SearXNG instance and returns normal web results", a
 		},
 	} as unknown as ExtensionAPI);
 	assert.ok(execute);
-	const abort = new AbortController();
 	const ctx = { ui: { setStatus() {} } };
 	const request = t.mock.method(globalThis, "fetch", async (_input: Parameters<typeof fetch>[0], _init?: RequestInit) => new Response(JSON.stringify({
 		results: [
@@ -29,7 +28,7 @@ test("uses only the selected SearXNG instance and returns normal web results", a
 			{ title: "Extra", url: "https://extra.example.test/" },
 		],
 	})));
-	const response = await execute("search", { query: "API & docs", count: 1 }, abort.signal, undefined, ctx);
+	const response = await execute("search", { query: "API & docs", count: 1 }, new AbortController().signal, undefined, ctx);
 	assert.deepEqual(response.details, {
 		query: "API & docs",
 		backend: "searxng",
@@ -42,14 +41,22 @@ test("uses only the selected SearXNG instance and returns normal web results", a
 	assert.equal(call.arguments[1]?.credentials, "omit");
 	assert.equal(call.arguments[1]?.referrerPolicy, "no-referrer");
 	assert.deepEqual(call.arguments[1]?.headers, { Accept: "application/json" });
-	assert.equal(call.arguments[1]?.signal?.aborted, false);
-	abort.abort();
-	assert.equal(call.arguments[1]?.signal?.aborted, true);
 	assert.equal(call.arguments[1]?.redirect, "error");
 
 	request.mock.mockImplementation(async () => new Response(null, { status: 403 }));
 	await assert.rejects(execute("search", { query: "private", count: 1 }, new AbortController().signal, undefined, ctx), /HTTP 403/);
 	assert.equal(request.mock.callCount(), 2);
+
+	const abort = new AbortController();
+	request.mock.mockImplementation((_input, init) => new Promise<Response>((_resolve, reject) => {
+		assert.ok(init?.signal);
+		init.signal.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+	}));
+	const pending = execute("search", { query: "cancel", count: 1 }, abort.signal, undefined, ctx);
+	assert.equal(request.mock.callCount(), 3);
+	abort.abort();
+	await assert.rejects(pending, { name: "AbortError" });
+	assert.equal(request.mock.callCount(), 3);
 
 	const unsafeEndpoints = [
 		"https://user:placeholder@search.example.test/",
@@ -63,5 +70,5 @@ test("uses only the selected SearXNG instance and returns normal web results", a
 			/Set SEARXNG_URL/,
 		);
 	}
-	assert.equal(request.mock.callCount(), 2);
+	assert.equal(request.mock.callCount(), 3);
 });
