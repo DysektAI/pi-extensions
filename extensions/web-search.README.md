@@ -28,6 +28,21 @@ Free web scraping fallback that works out of the box. Used automatically when Br
 export WEB_SEARCH_BACKEND=duckduckgo
 ```
 
+### SearXNG (opt-in)
+
+Use an instance with JSON output enabled in its
+[search settings](https://docs.searxng.org/dev/search_api.html).
+
+```bash
+export SEARXNG_URL=https://search.example.org
+export WEB_SEARCH_BACKEND=searxng
+```
+
+Use HTTPS for remote instances. Local loopback instances may use HTTP. The
+extension sends searches in the POST body and reports errors without forwarding
+queries to another provider or following redirects. Do not include credentials
+in the base URL or search queries.
+
 ### Auto mode (default)
 Automatically uses Brave if `BRAVE_API_KEY` is set, otherwise falls back to DuckDuckGo.
 
@@ -64,7 +79,7 @@ After searching, the model can use `web_fetch` to read full content from the mos
 
 ### Web Search
 1. Takes a query and result count
-2. Calls Brave Search API or scrapes DuckDuckGo Lite
+2. Queries the selected search backend
 3. Returns structured results with title, URL, and snippet
 4. Custom TUI renderer shows search status and result count
 

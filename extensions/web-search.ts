@@ -2,13 +2,13 @@
  * Web Search Extension — Claude Code / Codex CLI-style web search for Pi
  *
  * Provides:
- *   Tool: web_search  — Search the web via Brave Search API or DuckDuckGo fallback
+ *   Tool: web_search  — Search the web via Brave, DuckDuckGo, or SearXNG
  *   Tool: web_fetch   — Fetch and extract readable text from a specific URL
  *   Command: /web-config — Configure search backend and view status
  *
  * Setup:
  *   export BRAVE_API_KEY=your_key   (optional, enables Brave Search)
- *   export WEB_SEARCH_BACKEND=auto  (auto | brave | duckduckgo)
+ *   export WEB_SEARCH_BACKEND=auto  (auto | brave | duckduckgo | searxng)
  *
  * Brave Search is used by Claude Code. DuckDuckGo scraping requires no API key.
  */
@@ -39,10 +39,12 @@ const BRAVE_API_KEY = process.env.BRAVE_API_KEY;
 
 // Mutable at runtime via /config web-search-backend (config-center). Seeded from
 // env so existing setups keep working; the config toggle overrides it for the session.
-type Backend = "auto" | "brave" | "duckduckgo";
+const BACKEND_LABELS = { brave: "Brave Search API", duckduckgo: "DuckDuckGo Lite", searxng: "SearXNG" };
+type Backend = "auto" | keyof typeof BACKEND_LABELS;
 let backendPref = (process.env.WEB_SEARCH_BACKEND ?? "auto") as Backend;
 
-function effectiveBackend(): "brave" | "duckduckgo" {
+function effectiveBackend(): keyof typeof BACKEND_LABELS {
+	if (backendPref === "searxng") return "searxng";
 	if (backendPref === "brave" && BRAVE_API_KEY) return "brave";
 	if (backendPref === "duckduckgo") return "duckduckgo";
 	if (backendPref === "auto" && BRAVE_API_KEY) return "brave";
@@ -259,8 +261,44 @@ async function searchDuckDuckGo(query: string, count: number, signal?: AbortSign
 
 // ─── Unified Search ──────────────────────────────────────────────────────────
 
+async function searchSearXNG(query: string, count: number, signal?: AbortSignal): Promise<SearchResult[]> {
+	const url = URL.parse(process.env.SEARXNG_URL ?? "");
+	const loopback = url?.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+	if (!url || (!loopback && url.protocol !== "https:") || url.username || url.password || url.search || url.hash) {
+		throw new Error("Set SEARXNG_URL to an HTTPS or loopback HTTP base URL without credentials, query, or fragment.");
+	}
+	url.pathname = url.pathname.replace(/\/+$/, "") + "/search";
+	const response = await fetch(url, {
+		method: "POST",
+		body: new URLSearchParams({ q: query, format: "json" }),
+		headers: { Accept: "application/json" },
+		credentials: "omit",
+		referrerPolicy: "no-referrer",
+		redirect: "error",
+		signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
+	});
+	if (!response.ok) throw new Error(`SearXNG returned HTTP ${response.status}.`);
+
+	const payload: unknown = await response.json();
+	if (!payload || typeof payload !== "object" || !("results" in payload) || !Array.isArray(payload.results)) {
+		throw new Error("SearXNG returned an invalid results payload.");
+	}
+	const results: SearchResult[] = [];
+	for (const item of payload.results as unknown[]) {
+		if (!item || typeof item !== "object") continue;
+		const { title, url: link, content } = item as Record<string, unknown>;
+		const resultUrl = typeof link === "string" ? URL.parse(link) : null;
+		if (typeof title !== "string" || !resultUrl || !["http:", "https:"].includes(resultUrl.protocol)
+			|| resultUrl.username || resultUrl.password) continue;
+		results.push({ title, url: resultUrl.href, snippet: typeof content === "string" ? content : "" });
+		if (results.length >= count) break;
+	}
+	return results;
+}
+
 async function searchWeb(query: string, count: number, signal?: AbortSignal): Promise<SearchResult[]> {
 	const backend = effectiveBackend();
+	if (backend === "searxng") return searchSearXNG(query, count, signal);
 
 	if (backend === "brave") {
 		try {
@@ -332,7 +370,7 @@ export default function webSearchExtension(pi: ExtensionAPI) {
 	// Notify on load about available backend
 	pi.on("session_start", async (_event, ctx) => {
 		const backend = effectiveBackend();
-		const source = backend === "brave" ? "Brave Search API" : "DuckDuckGo (no API key)";
+		const source = BACKEND_LABELS[backend];
 		ctx.ui.setStatus("web-search", `🔍 ${source}`);
 	});
 
@@ -360,10 +398,10 @@ export default function webSearchExtension(pi: ExtensionAPI) {
 	registerSetting({
 		id: "web-search-backend",
 		label: "Web search backend",
-		values: ["auto", "brave", "duckduckgo"],
+		values: ["auto", "brave", "duckduckgo", "searxng"],
 		get: () => backendPref,
 		set: (v) => {
-			if (v === "auto" || v === "brave" || v === "duckduckgo") backendPref = v;
+			if (v === "auto" || v === "brave" || v === "duckduckgo" || v === "searxng") backendPref = v;
 		},
 	});
 
@@ -380,6 +418,7 @@ export default function webSearchExtension(pi: ExtensionAPI) {
 			"Use web_search to find official documentation, API references, or library usage examples.",
 			"After searching, use web_fetch to retrieve full content from the most relevant result(s).",
 			"Keep queries specific and concise for better results.",
+			"Never include credentials or secrets in a search query.",
 			"If search returns no useful results, try rephrasing the query with different keywords.",
 		],
 		parameters: WebSearchParams,
@@ -548,11 +587,10 @@ export default function webSearchExtension(pi: ExtensionAPI) {
 				"",
 				`Backend:     ${backend}`,
 				`BRAVE_API_KEY: ${BRAVE_API_KEY ? "✓ set" : "✗ not set"}`,
+				`SEARXNG_URL: ${process.env.SEARXNG_URL ? "✓ set" : "✗ not set"}`,
 				`WEB_SEARCH_BACKEND: ${backendPref} (change via /config web-search-backend)`,
 				"",
-				backend === "brave"
-					? "Using Brave Search API (high quality, fast)"
-					: "Using DuckDuckGo Lite scraping (free, no API key)",
+				`Using ${BACKEND_LABELS[backend]}`,
 				"",
 				"To use Brave Search:",
 				"  export BRAVE_API_KEY=your_key",
