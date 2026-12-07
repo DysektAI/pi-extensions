@@ -15,7 +15,6 @@ export type Outcome = "ok" | "exhausted" | "dead";
 export const QUOTA_PATTERNS: readonly RegExp[] = [
 	/\b1310\b/, // Z.AI weekly/monthly limit exhausted
 	/limit exhausted/i,
-	/\b2056\b/, // MiniMax drained window
 	/insufficient_quota/i,
 	/insufficient (balance|credits)/i,
 	/rate[ _-]?limit/i,
@@ -26,6 +25,13 @@ export const QUOTA_PATTERNS: readonly RegExp[] = [
 	/out of budget/i,
 	/usage limit reached/i,
 	/\b(Free|Go)UsageLimitError\b/,
+];
+
+// MiniMax-specific status codes and localized plan or balance messages.
+const MINIMAX_CN_QUOTA = [
+	/"(?:status_code|code)"\s*:\s*(?:"(?:1008|2056|2067)"|(?:1008|2056|2067)(?=\s*[,}]))/,
+	/\b(?:status[_ ]code|code)\s*[:=]?\s*(?:1008|2056|2067)\b/i,
+	/\u7528\u91cf\u4e0a\u9650|\u989d\u5ea6\u4e0d\u8db3|\u4f59\u989d\u4e0d\u8db3|\u79ef\u5206\u4e0d\u8db3/,
 ];
 
 /** Error text meaning the key itself was rejected. */
@@ -66,7 +72,8 @@ export function outcomeForStatus(status: number): { outcome: Outcome; reason: st
 }
 
 /** Classify assistant error text that arrived without a decisive HTTP status. */
-export function reasonForError(text: string): string | undefined {
+export function reasonForError(text: string, pool?: string): string | undefined {
+	if (pool === "minimax-cn" && MINIMAX_CN_QUOTA.some((pattern) => pattern.test(text))) return "quota error";
 	if (QUOTA_PATTERNS.some((re) => re.test(text))) return "quota error";
 	if (AUTH_PATTERNS.some((re) => re.test(text))) return "auth error";
 	return undefined;
@@ -265,7 +272,7 @@ export function createGuard(pools: Map<string, string>, deps: GuardDeps) {
 				inFlight.delete(pool);
 				return !preserveKey;
 			}
-			const reason = reasonForError(errorText);
+			const reason = reasonForError(errorText, pool);
 			if (reason) bench(pool, reason, retryAfterSeconds(undefined, errorText));
 			return true;
 		},

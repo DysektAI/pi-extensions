@@ -157,6 +157,31 @@ describe("createGuard", () => {
 		assert.deepEqual(calls, ["deepseek:exhausted:http 429:aaaa1111", "deepseek:exhausted:http 429:bbbb2222"]);
 	});
 
+	it("benches MiniMax plan and balance errors only for the MiniMax CN pool", () => {
+		const failures = [
+			'{"base_resp":{"status_code":1008}}',
+			'{"base_resp":{"status_code":2056}}',
+			'{"error":{"code":"2067"}}',
+			"\u5df2\u8fbe\u5230 Token Plan \u7528\u91cf\u4e0a\u9650",
+			"\u989d\u5ea6\u4e0d\u8db3",
+		];
+		for (const failure of failures) {
+			const { guard, calls } = harness(undefined, "minimax-cn");
+			guard.onRequest("minimax-cn");
+			guard.onAssistantError("minimax-cn", failure);
+			assert.deepEqual(calls, ["minimax-cn:exhausted:quota error:aaaa1111"]);
+
+			const other = harness();
+			other.guard.onRequest("deepseek");
+			other.guard.onAssistantError("deepseek", failure);
+			assert.deepEqual(other.calls, []);
+		}
+		const { guard, calls } = harness(undefined, "minimax-cn");
+		guard.onRequest("minimax-cn");
+		guard.onAssistantError("minimax-cn", "context length 1008 exceeds maximum");
+		assert.deepEqual(calls, []);
+	});
+
 	it("preserves the key for upstream OpenRouter limits and policy denials", () => {
 		const { guard, calls } = harness(undefined, "openrouter");
 		guard.onRequest("openrouter");
