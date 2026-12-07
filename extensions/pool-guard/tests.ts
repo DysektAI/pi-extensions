@@ -161,6 +161,7 @@ describe("createGuard", () => {
 		const failures = [
 			'{"base_resp":{"status_code":1008}}',
 			'{"base_resp":{"status_code":2056}}',
+			"usage limit exceeded (2056)",
 			'{"error":{"code":"2067"}}',
 			"\u5df2\u8fbe\u5230 Token Plan \u7528\u91cf\u4e0a\u9650",
 			"\u989d\u5ea6\u4e0d\u8db3",

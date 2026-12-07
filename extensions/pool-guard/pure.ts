@@ -29,8 +29,9 @@ export const QUOTA_PATTERNS: readonly RegExp[] = [
 
 // MiniMax-specific status codes and localized plan or balance messages.
 const MINIMAX_CN_QUOTA = [
-	/"(?:status_code|code)"\s*:\s*(?:"(?:1008|2056|2067)"|(?:1008|2056|2067)(?=\s*[,}]))/,
-	/\b(?:status[_ ]code|code)\s*[:=]?\s*(?:1008|2056|2067)\b/i,
+	/\b2056\b/, // Legacy responses can provide the drained-window code without a label.
+	/"(?:status_code|code)"\s*:\s*(?:"(?:1008|2067)"|(?:1008|2067)(?=\s*[,}]))/,
+	/\b(?:status[_ ]code|code)\s*[:=]?\s*(?:1008|2067)\b/i,
 	/\u7528\u91cf\u4e0a\u9650|\u989d\u5ea6\u4e0d\u8db3|\u4f59\u989d\u4e0d\u8db3|\u79ef\u5206\u4e0d\u8db3/,
 ];
 
