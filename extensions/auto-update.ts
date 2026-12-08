@@ -19,6 +19,7 @@ import lockfile from "proper-lockfile";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { registerConfigSetting } from "./_shared/config-settings.ts";
 
 const SETTINGS_PATH = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "settings.json");
 
@@ -90,6 +91,38 @@ async function runUpdate(pi: ExtensionAPI, ctx: any, signal?: AbortSignal) {
 }
 
 export default function (pi: ExtensionAPI) {
+	registerConfigSetting({
+		id: "auto-update",
+		label: "Auto-update on startup",
+		group: "System & Sync",
+		values: ["off", "on"],
+		portable: false,
+		get: () => {
+			try {
+				return readSettings().autoUpdateExtensions === true ? "on" : "off";
+			} catch {
+				return "off";
+			}
+		},
+		set: async (v) => {
+			if (!(await setEnabled(v === "on"))) throw new Error("Could not update settings.json");
+		},
+	});
+	registerConfigSetting({
+		id: "run-extension-update",
+		label: "Run extension update now",
+		group: "System & Sync",
+		kind: "action",
+		values: [],
+		portable: false,
+		get: () => "run",
+		set: () => {},
+		run: async (ctx) => {
+			ctx?.ui?.notify?.("Running pi update --extensions…", "info");
+			await runUpdate(pi, ctx, ctx?.signal);
+		},
+	});
+
 	pi.on("session_start", async (event: any, ctx: any) => {
 		// Startup only — not every /new, /resume, or /reload.
 		if (event?.reason !== "startup") return;

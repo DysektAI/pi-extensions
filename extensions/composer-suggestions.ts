@@ -104,6 +104,7 @@ export default function (pi: ExtensionAPI) {
 	const unregister = registerConfigSetting({
 		id: SETTING,
 		label: "Composer suggestions",
+		group: "UI & Session",
 		values: ["off", "on"],
 		get: () => existsSync(enabledFile) ? "on" : "off",
 		set: (value) => {

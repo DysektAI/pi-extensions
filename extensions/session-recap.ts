@@ -79,6 +79,7 @@ export default function (pi: ExtensionAPI) {
 	registerConfigSetting({
 		id: "recaps",
 		label: "Session recaps",
+		group: "UI & Session",
 		values: ["on", "off"],
 		get: () => (enabled ? "on" : "off"),
 		set: (value) => {

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import lockfile from "proper-lockfile";
 import { spawn } from "node:child_process";
+import { getConfigSetting } from "../_shared/config-settings.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-auto-update-"));
 const previous = process.env.PI_CODING_AGENT_DIR;
@@ -59,4 +60,19 @@ test("cross-process toggles preserve a concurrent stock-compatible writer",async
  await new Promise<void>((resolve,reject)=>{child.stdout.once("data",()=>resolve());child.once("error",reject);child.once("exit",code=>{if(code!==0)reject(new Error("Writer failed before lock"));});});
  await setup({}).run("on");await exited;
  assert.deepEqual(JSON.parse(readFileSync(file,"utf8")),{keep:true,child:42,autoUpdateExtensions:true});
+});
+
+
+test("the config toggle confirms persisted settings and rejects a failed write", async () => {
+ const file = join(dir,"settings.json");
+ writeFileSync(file, '{"keep":true}');
+ setup({});
+ const setting = getConfigSetting("auto-update")!;
+ await setting.set("on");
+ assert.equal(setting.get(), "on");
+ assert.deepEqual(JSON.parse(readFileSync(file,"utf8")), {keep:true,autoUpdateExtensions:true});
+ const bad = '{"keep":';
+ writeFileSync(file, bad);
+ await assert.rejects(async () => setting.set("off"), /Could not update settings.json/);
+ assert.equal(readFileSync(file,"utf8"), bad);
 });
