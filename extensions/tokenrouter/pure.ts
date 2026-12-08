@@ -3,7 +3,7 @@
  *
  * Dependency-free (no pi-ai / pi-coding-agent imports) so the extension
  * (tokenrouter-provider.ts) and the unit tests (tests.ts) share a single copy of
- * the logic — the same split used by extensions/goal and extensions/subagent.
+ * the logic — the same split used by extensions/subagent.
  *
  * The TokenRouter catalogue exposes no reasoning capability flag: its `tags`
  * field is modality only (Text/Image/Video/Audio/Embedding). Reasoning support

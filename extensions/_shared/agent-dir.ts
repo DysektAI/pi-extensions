@@ -1,6 +1,6 @@
 /**
- * Pi's agent-directory resolution without importing the SDK at runtime
- * (the SDK needs Node 22+ APIs such as fs.globSync; unit tests run on Node 20).
+ * Pi's agent-directory resolution without importing the SDK at runtime, so
+ * dependency-free modules and their unit tests can use it.
  *
  * Mirrors stock v1.4.0 `getAgentDir()` (packages/coding-agent/src/config.ts):
  * a non-empty PI_CODING_AGENT_DIR wins, with `~`, `~/` (and `~\` on Windows)
