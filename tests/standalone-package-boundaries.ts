@@ -18,3 +18,8 @@ test("the Windows desktop extension and driver are distributed together by pi-wi
   const legacy = fileURLToPath(new URL("../extensions/windows-desktop/", import.meta.url));
   assert.equal(existsSync(legacy), false, "the bundled Windows desktop extension would load by default");
 });
+
+test("Goal is distributed through pi-goal", () => {
+  const legacy = fileURLToPath(new URL("../extensions/goal/", import.meta.url));
+  assert.equal(existsSync(legacy), false, "the bundled Goal would duplicate the standalone package");
+});

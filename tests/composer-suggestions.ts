@@ -41,7 +41,7 @@ test("composer preserves grounded drafts, gates cache-uncertain refreshes and ke
 		{ id: "user", type: "message", message: { role: "user", content: "Fix the parser." } },
 		{ id: "tool", type: "message", message: { role: "toolResult", content: [{ type: "text", text: "private tool output" }] } },
 		{ id: "assistant", type: "message", message: { role: "assistant", stopReason: "stop", content: "Fixed the parser. " + "x".repeat(3000) + " The regression test is still pending." } },
-		{ id: "goal", type: "custom", customType: "goal-state", data: { status: "active", condition: "Ship the parser fix." } },
+		{ id: "goal", type: "custom", customType: "goal-state", data: { status: "active", condition: "Ship the parser fix." } as { status: string; condition: string } | undefined },
 	];
 	const saved: unknown[] = [];
 	const siblings: unknown[] = [];
@@ -233,7 +233,7 @@ test("composer preserves grounded drafts, gates cache-uncertain refreshes and ke
 		assert.match(widget()!, /3\/3/);
 
 		const clearGoal = () => {
-			branch.push({ id: "goal-clear", type: "custom", customType: "goal-state", data: { status: "cleared", condition: "" } });
+			branch.push({ id: "goal-clear", type: "custom", customType: "goal-state", data: undefined });
 		};
 		clearGoal();
 		before = calls.length;
