@@ -79,11 +79,8 @@ export const ROLE_SPECS: RoleSpec[] = [
 		role: "judge",
 		label: "Goal judge model",
 		description: "Evaluates work quality in the goal loop (stronger model)",
-		defaults: [
-			{ provider: "anthropic", id: "claude-opus-4-5" },
-			{ provider: "anthropic", id: "claude-sonnet-4-5" },
-			{ provider: "openai", id: "gpt-4o" },
-		],
+		// pi-goal owns judge model selection and shares this role's stored preference.
+		defaults: [],
 	},
 ];
 

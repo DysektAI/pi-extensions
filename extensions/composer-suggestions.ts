@@ -5,8 +5,9 @@ import type { CustomEditor, ExtensionAPI, ExtensionContext } from "@earendil-wor
 import { getKeybindings, isKeyRelease, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
 import { resolveAgentDir } from "./_shared/agent-dir.ts";
 import { registerConfigSetting } from "./_shared/config-settings.ts";
-import { CUSTOM_TYPE as GOAL_ENTRY } from "./goal/pure.ts";
 
+// Match pi-goal's custom entry type so existing Goal sessions still provide suggestions.
+const GOAL_ENTRY = "goal-state";
 const SETTING = "composer-suggestions";
 const INSTRUCTIONS = "Predict the next message the user might send. In their language, write one brief request for a concrete unresolved outcome. Use the supplied context as evidence. Leave the method open unless the user specified it. Avoid repeating finished work, paraphrasing earlier suggestions, or requesting secrets. Return only a JSON string of up to 160 characters, or null if there is no useful next request.";
 // Evidence expires conservatively. Provider routing and eviction can still cause misses.
