@@ -202,7 +202,7 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 	process.env.MORPH_API_KEY = "test-env-key";
 	try {
 		await writeFile(join(dir, "auth.json"), JSON.stringify({ morph: { type: "api_key", key: "test-auth-key" } }));
-		await t.test("live catalog uses the auth key and filters unknown, privileged and tool models", async () => {
+		await t.test("successful live and cached discovery silently filters unknown, privileged and tool models", async () => {
 			globalThis.fetch = mockFetch({
 				catalog: (init) => {
 					assert.equal((init?.headers as Record<string, string>).Authorization, "Bearer test-auth-key");
@@ -221,12 +221,15 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 			await run();
 			assert.equal(registrations[0].name, "morph");
 			assert.equal(registrations[0].config.apiKey, "test-auth-key");
-			assert.ok(ids().includes("morph-kimik31"));
-			assert.ok(ids().includes(known.id));
-			assert.ok(!ids().includes("morph-dsv41flash-abliterated"));
-			assert.ok(!ids().includes("morph-v3-fast"));
-			assert.ok(warnings.some((w) => /approval-gated/.test(w) && /MORPH_INCLUDE_PRIVILEGED/.test(w)));
-			assert.ok(warnings.some((w) => /unverified or alias catalog model/.test(w) && /MORPH_INCLUDE_UNVERIFIED/.test(w)));
+			assert.deepEqual(ids(), ["morph-kimik31", "morph-glm53-744b", known.id]);
+			assert.deepEqual(warnings, []);
+
+			const { refresh } = await start();
+			assert.ok(refresh, "a warm start refreshes the catalog in the background");
+			assert.deepEqual(ids(), ["morph-kimik31", "morph-glm53-744b", known.id]);
+			await refresh;
+			assert.equal(registrations.length, 2, "an unchanged refresh does not re-register models");
+			assert.deepEqual(warnings, []);
 		});
 		await t.test("cache holds both the catalog and normalized pricing", async () => {
 			const snapshot = JSON.parse(await readFile(cache, "utf8"));
@@ -266,6 +269,7 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 			assert.deepEqual(snapshot.models, [known]);
 			assert.deepEqual(snapshot.pricing.map((row: any) => row.id), ["morph-dsv41flash-abliterated", "morph-glm53-744b", "morph-kimik31"]);
 			if (process.platform !== "win32") assert.equal((await stat(cache)).mode & 0o777, 0o600);
+			assert.match(warnings.at(-1)!, /Catalog has no verified chat models/);
 		});
 		await t.test("Windows cache branch creates and replaces content without POSIX chmod", async (windowsTest) => {
 			const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -404,10 +408,7 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 			assert.deepEqual(ids(), ["morph-dsv41flash-1017-fast", known.id]);
 			assert.equal(registrations.at(-1)!.config.models[0].cost.input, 0);
 			assert.match(registrations.at(-1)!.config.models[0].name, /unverified/);
-			assert.ok(
-				!warnings.slice(warningsBefore).some((w) => /unverified or alias catalog model/.test(w)),
-				"nothing is reported hidden once the opt-in is active",
-			);
+			assert.equal(warnings.length, warningsBefore);
 			delete process.env.MORPH_INCLUDE_UNVERIFIED;
 		});
 		await t.test("no credentials skips discovery", async () => {
