@@ -19,7 +19,7 @@
   },
   "homepage": "https://github.com/DysektAI/pi-extensions#readme",
   "engines": {
-    "node": ">=22.19.0"
+    "node": "^22.19.0 || >=23.8.0"
   },
   "scripts": {
     "test": "node --test \"extensions/**/tests.ts\" \"extensions/_shared/*.tests.ts\" tests/composer-suggestions.ts tests/node-version.tests.ts tests/sdk-dependencies.ts tests/settings-safety.ts tests/standalone-package-boundaries.ts tests/web-search.ts",

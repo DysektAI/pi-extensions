@@ -80,7 +80,7 @@ Run `npm run verify` before pushing. It runs the strict TypeScript check across
 all extensions and tests, then the unit tests. `npm run typecheck` runs only the
 type check. The pinned Pi SDK development dependencies provide the same types
 to the editor; run `npm ci` after updating this checkout.
-This package and the Pi 1.8 SDK require Node 22.19 or newer.
+Use Node 22.19+ on the 22.x line, or Node 23.8+. Earlier Node 23 releases lack the Zstandard support required by the locked Pi SDK dependencies.
 `overrides` keeps two development-only pins: `minimatch@11.0.10` for
 `pi-coding-agent@1.8.0` (which pins 11.0.9), a vetted security pin from
 `isaacs` with no install scripts, and `standardwebhooks@1.1.1` (pulled in by
