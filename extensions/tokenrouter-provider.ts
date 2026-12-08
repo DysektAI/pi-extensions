@@ -36,7 +36,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { mkdir, readFile, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 
-import { resolveAgentDir } from "./_shared/agent-dir.ts";
+import { readAuthKey, resolveAgentDir } from "./_shared/agent-dir.ts";
 import { type CacheFirstResult, nonEmpty, registerCacheFirst, warnStaleCatalog } from "./_shared/cache-first.ts";
 import { extractModels, isServableModel, type TokenRouterModel, toPiModel } from "./tokenrouter/pure.ts";
 
@@ -45,21 +45,6 @@ const FETCH_TIMEOUT_MS = 10000;
 
 // Pi's own resolution: PI_CODING_AGENT_DIR with ~ expansion, empty means default.
 const authPath = (): string => join(resolveAgentDir(), "auth.json");
-
-/** Resolve the TokenRouter API key: auth.json first (persistent), then env. */
-async function readApiKey(): Promise<string | undefined> {
-	try {
-		const auth = JSON.parse(await readFile(authPath(), "utf8")) as Record<string, unknown>;
-		const entry = auth.tokenrouter;
-		if (typeof entry === "string") return entry;
-		if (entry && typeof entry === "object" && typeof (entry as { key?: unknown }).key === "string") {
-			return (entry as { key: string }).key;
-		}
-	} catch {
-		// No auth.json entry; fall back to the environment.
-	}
-	return process.env.TOKENROUTER_API_KEY;
-}
 
 function cachePath(): string {
 	return join(resolveAgentDir(), ".cache", "tokenrouter-models.json");
@@ -115,7 +100,7 @@ function register(pi: ExtensionAPI, apiKey: string, models: TokenRouterModel[]):
 const isAuthFailure = (error: unknown): boolean => [401, 403].includes((error as { status?: number }).status ?? 0);
 
 export default async function tokenrouterProvider(pi: ExtensionAPI): Promise<CacheFirstResult> {
-	const apiKey = await readApiKey();
+	const apiKey = await readAuthKey(resolveAgentDir(), "tokenrouter", "TOKENROUTER_API_KEY");
 	if (!apiKey) {
 		console.warn(
 			`[tokenrouter-provider] No API key found — set TOKENROUTER_API_KEY or add a \`tokenrouter\` entry to ${authPath()}. TokenRouter models will not be listed.`,
