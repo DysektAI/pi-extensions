@@ -56,6 +56,7 @@ function effectiveBackend(): keyof typeof BACKEND_LABELS {
 function registerSetting(s: {
 	id: string;
 	label: string;
+	group?: string;
 	values: string[];
 	get: () => string;
 	set: (v: string) => void;
@@ -398,6 +399,7 @@ export default function webSearchExtension(pi: ExtensionAPI) {
 	registerSetting({
 		id: "web-search-backend",
 		label: "Web search backend",
+		group: "Search & Web",
 		values: ["auto", "brave", "duckduckgo", "searxng"],
 		get: () => backendPref,
 		set: (v) => {

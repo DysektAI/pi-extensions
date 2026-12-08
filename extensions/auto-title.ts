@@ -240,6 +240,7 @@ export default function (pi: ExtensionAPI) {
 	titleReg.__piConfigSettings.set("titles", {
 		id: "titles",
 		label: "Auto session titles",
+		group: "UI & Session",
 		values: ["on", "off"],
 		get: () => (enabled ? "on" : "off"),
 		set: (v: string) => {

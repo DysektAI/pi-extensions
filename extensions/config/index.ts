@@ -32,10 +32,14 @@ import type { ModelSelectorComponent } from "@earendil-works/pi-coding-agent";
 import {
 	cycleConfigSetting,
 	getConfigSetting,
+	getSettingKind,
+	listConfigGroups,
 	listConfigSettings,
+	listConfigSettingsByGroup,
 	registerConfigSetting,
 	type ConfigSetting,
 } from "../_shared/config-settings.ts";
+import { selectConfigMenu, type ConfigMenuRow, type MenuDetailRow } from "./menu.ts";
 import {
 	getRoleDisplay,
 	getRoleValue,
@@ -196,6 +200,7 @@ function registerFailFastSetting(): void {
 	registerConfigSetting({
 		id: "subagent-timeout",
 		label: "Subagent fail-fast timeout",
+		group: "Legacy Subagent models",
 		values: FAIL_FAST_TIMEOUT_CHOICES.map((s) => `${s}s`),
 		get: () => `${getFailFastTimeoutSec()}s`,
 		set: (v) => {
@@ -287,11 +292,16 @@ export default function (pi: ExtensionAPI) {
 		const supported: string[] = (found && (await supportedThinkingLevels(found))) || [...ROLE_THINKING_LEVELS];
 		const options = ["Model default (unset)", ...supported];
 		const currentIdx = current ? supported.indexOf(current) + 1 : 0;
-		const rows = options.map((o, i) => `${i === currentIdx ? "✓ " : "  "}${o}`);
-		const choice = await ctx.ui.select(`${title} reasoning (${model.provider}/${model.id})`, rows);
-		if (choice === undefined) return null;
-		const index = rows.indexOf(choice);
-		if (index < 0) return null;
+		const rows: ConfigMenuRow[] = options.map((o, i) => ({
+			label: `${i === currentIdx ? "✓ " : "  "}${o}`,
+		}));
+		const index = await selectConfigMenu(ctx, {
+			title: `${title} reasoning (${model.provider}/${model.id})`,
+			rows,
+			initialIndex: currentIdx,
+			cancelLabel: "back",
+		});
+		if (index === undefined) return null;
 		return index === 0 ? undefined : (options[index] as RoleThinking);
 	}
 
@@ -383,9 +393,13 @@ export default function (pi: ExtensionAPI) {
 			"Replace model",
 			"Remove",
 		];
-		const choice = await ctx.ui.select(`#${position} ${formatEntry(key)}`, actions);
-		if (choice === undefined) return;
-		switch (actions.indexOf(choice)) {
+		const idx = await selectConfigMenu(ctx, {
+			title: `#${position} ${formatEntry(key)}`,
+			rows: actions.map((label) => ({ label })),
+			cancelLabel: "back",
+		});
+		if (idx === undefined) return;
+		switch (idx) {
 			case 0: {
 				const typed = await ctx.ui.input(`New priority for ${formatEntry(key)} (1-${list.length})`, `${position}`);
 				const to = parsePriority(typed, list.length);
@@ -428,6 +442,7 @@ export default function (pi: ExtensionAPI) {
 	 * Done/Esc so several models can be added and reordered in one visit.
 	 */
 	async function editModelList(agent: string | undefined, ctx: any): Promise<void> {
+		let selectedIdx = 0;
 		for (;;) {
 			const list = getSubagentModels(agent);
 			const rows = list.map((k, i) => `${String(i + 1).padStart(3)}. ${formatEntry(k)}`);
@@ -439,10 +454,16 @@ export default function (pi: ExtensionAPI) {
 				agent === undefined
 					? `Subagent models — tried in order: 1 first, then 2, 3, … (${list.length}/${MAX_SUBAGENT_MODELS})`
 					: `${scopeLabel(agent)} — tried first, then Subagent models (${formatModelList(getSubagentModels(), 2)})`;
-			const choice = await ctx.ui.select(title, options);
+			const index = await selectConfigMenu(ctx, {
+				title,
+				rows: options.map((label) => ({ label })),
+				initialIndex: selectedIdx,
+				cancelLabel: "back",
+			});
+			if (index === undefined) return;
+			selectedIdx = index;
+			const choice = options[index];
 			if (choice === undefined || choice === DONE) return;
-			const index = options.indexOf(choice);
-			if (index < 0) continue;
 			if (index < rows.length) {
 				await editEntry(agent, index + 1, ctx);
 			} else if (choice === ADD) {
@@ -457,85 +478,313 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	// -------------------------------------------------------------------------
-	// Menu + status
+	// Menu + status (categorized submenus)
 	// -------------------------------------------------------------------------
 
-	type MenuItem =
+	const BACK_LABEL = "← Back";
+	const LEGACY_SUBAGENTS_GROUP = "Legacy Subagent models";
+
+	type SubmenuItem =
 		| { kind: "setting"; setting: ConfigSetting }
 		| { kind: "list"; agent: string | undefined }
-		| { kind: "role"; spec: RoleSpec };
+		| { kind: "role"; spec: RoleSpec }
+		| { kind: "submenu"; group: string }
+		| { kind: "export" }
+		| { kind: "import" };
 
-	function menuItems(): { label: string; item: MenuItem }[] {
-		const items: { label: string; item: MenuItem }[] = [];
-		for (const setting of listConfigSettings()) {
-			items.push({ label: `${setting.label}: ${setting.get()}`, item: { kind: "setting", setting } });
+	function rootCategories(): string[] {
+		const groups = listConfigGroups().filter((g) => g !== LEGACY_SUBAGENTS_GROUP);
+		const set = new Set(groups);
+		for (const builtIn of ["Agents & Verification", "Helper Models", "System & Sync"]) {
+			set.add(builtIn);
 		}
-		items.push({ label: sharedListRow(), item: { kind: "list", agent: undefined } });
-		for (const agent of listUserAgentNames()) {
-			items.push({ label: agentListRow(agent), item: { kind: "list", agent } });
+		const ordered: string[] = [];
+		for (const preferred of [
+			"Agents & Verification",
+			"Helper Models",
+			"UI & Session",
+			"Search & Web",
+			"LSP",
+			"Discord",
+			"System & Sync",
+			"General",
+		]) {
+			if (set.delete(preferred)) ordered.push(preferred);
 		}
-		for (const spec of ROLE_SPECS) {
-			items.push({ label: `${spec.label}: ${getRoleDisplay(spec.role)}`, item: { kind: "role", spec } });
+		return [...ordered, ...[...set].sort((a, b) => a.localeCompare(b))];
+	}
+
+	function buildGroupItems(group: string): { row: ConfigMenuRow; label: string; item: SubmenuItem }[] {
+		const items: { row: ConfigMenuRow; label: string; item: SubmenuItem }[] = [];
+		for (const setting of listConfigSettingsByGroup(group)) {
+			const kind = getSettingKind(setting);
+			const val = kind === "action" ? "" : setting.get() || "unset";
+			const label = kind === "action" ? `▸ ${setting.label}` : `${setting.label}: ${val}`;
+			items.push({
+				row: kind === "action" ? { label: `▸ ${setting.label}` } : { label: setting.label, value: val },
+				label,
+				item: { kind: "setting", setting },
+			});
+		}
+		if (group === "Agents & Verification") {
+			const subCount = getSubagentModels().length;
+			const label = `▸ ${LEGACY_SUBAGENTS_GROUP}`;
+			items.push({
+				row: { label, value: `${subCount} shared` },
+				label: `${label} (${subCount} shared)`,
+				item: { kind: "submenu", group: LEGACY_SUBAGENTS_GROUP },
+			});
+		} else if (group === LEGACY_SUBAGENTS_GROUP) {
+			const shared = getSubagentModels();
+			items.push({
+				row: { label: "Subagent models", value: shared.length ? formatModelList(shared, 2) : "none" },
+				label: sharedListRow(),
+				item: { kind: "list", agent: undefined },
+			});
+			for (const agent of listUserAgentNames()) {
+				const own = getSubagentModels(agent);
+				items.push({
+					row: { label: `${capitalize(agent)} models`, value: own.length ? formatModelList(own, 2) : "uses shared" },
+					label: agentListRow(agent),
+					item: { kind: "list", agent },
+				});
+			}
+		} else if (group === "Helper Models") {
+			for (const spec of ROLE_SPECS) {
+				const val = getRoleDisplay(spec.role);
+				items.push({
+					row: { label: spec.label, value: val },
+					label: `${spec.label}: ${val}`,
+					item: { kind: "role", spec },
+				});
+			}
+		} else if (group === "System & Sync") {
+			items.push({
+				row: { label: "▸ Export portable config", value: "Alt+E" },
+				label: "▸ Export portable config (Alt+E)",
+				item: { kind: "export" },
+			});
+			items.push({
+				row: { label: "▸ Import portable config" },
+				label: "▸ Import portable config",
+				item: { kind: "import" },
+			});
 		}
 		return items;
 	}
 
-	async function openConfigMenu(ctx: any): Promise<void> {
+	function buildRootCategoryRow(group: string): ConfigMenuRow {
+		const settings = listConfigSettingsByGroup(group);
+		const details: MenuDetailRow[] = [];
+		for (const s of settings) {
+			const kind = getSettingKind(s);
+			details.push({ label: s.label, value: kind === "action" ? "(action)" : s.get() || "unset" });
+		}
+
+		let badge = "";
+		if (group === "Agents & Verification") {
+			const subCount = getSubagentModels().length;
+			details.push({ label: LEGACY_SUBAGENTS_GROUP, value: `${subCount} shared` });
+			const mode = settings.find((s) => s.id === "verifier-mode")?.get();
+			badge = mode ? `verifier: ${mode}` : `${subCount} legacy`;
+		} else if (group === "Helper Models") {
+			for (const spec of ROLE_SPECS) {
+				details.push({ label: spec.label, value: getRoleDisplay(spec.role) });
+			}
+			badge = `${ROLE_SPECS.length} roles`;
+		} else if (group === "System & Sync") {
+			details.push({ label: "Portable config", value: "export / import (Alt+E)" });
+			const autoUpdate = settings.find((s) => s.id === "auto-update")?.get();
+			badge = autoUpdate ? `auto-update: ${autoUpdate}` : "export / import";
+		} else {
+			const count = settings.filter((s) => getSettingKind(s) !== "action").length;
+			badge = `${count} setting${count === 1 ? "" : "s"}`;
+		}
+
+		return {
+			label: `▸ ${group}`,
+			value: badge,
+			details,
+		};
+	}
+
+	async function configureModelSetting(setting: ConfigSetting, ctx: any): Promise<void> {
+		const current = setting.get();
+		let picked: ModelIdentity | "auto" | null;
+		if (ctx.mode !== "tui") {
+			picked = await pickModelLegacy(`Pick ${setting.label}`, current, ctx, Boolean(setting.allowAuto));
+		} else if (setting.allowAuto) {
+			const rows: ConfigMenuRow[] = [
+				{ label: "Auto (reset)" },
+				{ label: "Choose model…", value: current || "unset" },
+			];
+			const modeIdx = await selectConfigMenu(ctx, { title: setting.label, rows, cancelLabel: "back" });
+			if (modeIdx === undefined) return;
+			picked = modeIdx === 0 ? "auto" : await pickModel(`Pick ${setting.label}`, current, ctx);
+		} else {
+			picked = await pickModel(`Pick ${setting.label}`, current, ctx);
+		}
+		if (picked === null) return;
+		if (picked === "auto") {
+			await setting.set("auto");
+			ctx.ui.notify(`${setting.label} set to auto`, "info");
+			return;
+		}
+		const currentRef = parseRoleKey(current);
+		const thinking = await pickThinking(setting.label, picked, currentRef?.thinking, ctx);
+		if (thinking === null) return;
+		const next = `${picked.provider}/${picked.id}${thinking ? `:${thinking}` : ""}`;
+		await setting.set(next);
+		ctx.ui.notify(`${setting.label} set to ${next}`, "info");
+	}
+
+	async function handleEnumSetting(setting: ConfigSetting, ctx: any): Promise<void> {
+		let next: string | undefined;
+		if (setting.values.length > 2) {
+			const current = setting.get();
+			const currentIdx = Math.max(0, setting.values.indexOf(current));
+			const rows: ConfigMenuRow[] = setting.values.map((v) => ({
+				label: `${v === current ? "✓ " : "  "}${v}`,
+			}));
+			const pickedIdx = await selectConfigMenu(ctx, {
+				title: setting.label,
+				rows,
+				initialIndex: currentIdx,
+				cancelLabel: "back",
+			});
+			if (pickedIdx === undefined) return;
+			next = setting.values[pickedIdx];
+			if (next === undefined) return;
+			await setting.set(next);
+		} else {
+			next = cycleConfigSetting(setting);
+		}
+		ctx.ui.notify(`${setting.label} = ${next}`, "info");
+	}
+
+	async function openGroupMenu(group: string, ctx: any): Promise<void> {
+		let selectedIdx = 0;
 		for (;;) {
-			const items = menuItems();
-			const options = items.map((i) => i.label);
-			const choice = await ctx.ui.select("Pi config", options);
-			if (choice === undefined) return;
-			const entry = items[options.indexOf(choice)];
+			const items = buildGroupItems(group);
+			const rows: ConfigMenuRow[] = [...items.map((i) => i.row), { label: BACK_LABEL }];
+			const index = await selectConfigMenu(ctx, {
+				title: `Pi config — ${group}`,
+				rows,
+				initialIndex: selectedIdx,
+				cancelLabel: "back",
+			});
+			if (index === undefined || index >= items.length) return;
+			selectedIdx = index;
+			const entry = items[index];
 			if (!entry) continue;
 			const { item } = entry;
 			if (item.kind === "setting") {
-				const s = item.setting;
-				let next: string | undefined;
-				if (s.values.length > 2) {
-					// Multi-value: pick directly instead of cycling through every option.
-					const current = s.get();
-					const rows = s.values.map((v) => `${v === current ? "✓ " : "  "}${v}`);
-					const picked = await ctx.ui.select(s.label, rows);
-					if (picked === undefined) continue;
-					next = s.values[rows.indexOf(picked)];
-					if (next === undefined) continue;
-					s.set(next);
-				} else {
-					next = cycleConfigSetting(s);
-				}
-				ctx.ui.notify(`${s.label} = ${next}`, "info");
+				const kind = getSettingKind(item.setting);
+				if (kind === "model") await configureModelSetting(item.setting, ctx);
+				else if (kind === "action") await item.setting.run?.(ctx);
+				else await handleEnumSetting(item.setting, ctx);
+			} else if (item.kind === "submenu") {
+				await openGroupMenu(item.group, ctx);
 			} else if (item.kind === "list") {
 				await editModelList(item.agent, ctx);
-			} else {
+			} else if (item.kind === "role") {
 				await configureRole(item.spec, ctx);
+			} else if (item.kind === "export") {
+				await exportConfig(ctx);
+			} else if (item.kind === "import") {
+				await importConfig(ctx);
 			}
 		}
 	}
 
+	async function openConfigMenu(ctx: any): Promise<void> {
+		let selectedIdx = 0;
+		for (;;) {
+			const categories = rootCategories();
+			const rows = categories.map(buildRootCategoryRow);
+			const index = await selectConfigMenu(ctx, {
+				title: "Pi config",
+				rows,
+				initialIndex: selectedIdx,
+				cancelLabel: "cancel",
+			});
+			if (index === undefined) return;
+			selectedIdx = index;
+			const group = categories[index];
+			if (!group) continue;
+			await openGroupMenu(group, ctx);
+		}
+	}
+
 	function formatStatus(): string {
-		const lines = listConfigSettings().map((s) => `  ${s.label}: ${s.get()}`);
-		const shared = getSubagentModels();
-		lines.push(`  Subagent models:${shared.length ? "" : " none"}`);
-		shared.forEach((k, i) => lines.push(`    ${i + 1}. ${formatEntry(k)}`));
-		for (const agent of listUserAgentNames()) lines.push(`  ${agentListRow(agent)}`);
-		for (const s of ROLE_SPECS) lines.push(`  ${s.label}: ${getRoleDisplay(s.role)}`);
+		const lines: string[] = [];
+		for (const group of rootCategories()) {
+			lines.push(`[${group}]`);
+			for (const setting of listConfigSettingsByGroup(group)) {
+				if (getSettingKind(setting) === "action") continue;
+				lines.push(`  ${setting.label}: ${setting.get()}`);
+			}
+			if (group === "Agents & Verification") {
+				lines.push(`  [${LEGACY_SUBAGENTS_GROUP}]`);
+				for (const s of listConfigSettingsByGroup(LEGACY_SUBAGENTS_GROUP)) {
+					lines.push(`    ${s.label}: ${s.get()}`);
+				}
+				const shared = getSubagentModels();
+				lines.push(`    Subagent models:${shared.length ? "" : " none"}`);
+				shared.forEach((k, i) => lines.push(`      ${i + 1}. ${formatEntry(k)}`));
+				for (const agent of listUserAgentNames()) lines.push(`    ${agentListRow(agent)}`);
+			} else if (group === "Helper Models") {
+				for (const s of ROLE_SPECS) lines.push(`  ${s.label}: ${getRoleDisplay(s.role)}`);
+			}
+		}
 		return lines.join("\n");
 	}
 
-	function applySetting(setting: ConfigSetting, val: string | undefined, ctx: any): void {
-		if (!val) {
+	function applySetting(setting: ConfigSetting, rawVal: string | undefined, ctx: any): Promise<void> | void {
+		const kind = getSettingKind(setting);
+		if (kind === "action") {
+			return setting.run?.(ctx);
+		}
+		if (kind === "model") {
+			if (!rawVal) {
+				if (ctx.hasUI) return configureModelSetting(setting, ctx);
+				ctx.ui.notify(`${setting.label} is ${setting.get()}. Use /config ${setting.id} <provider/model[:thinking]>`, "info");
+				return;
+			}
+			const trimmed = rawVal.trim();
+			if (setting.allowAuto && trimmed.toLowerCase() === "auto") {
+				void setting.set("auto");
+				ctx.ui.notify(`${setting.label} = auto`, "info");
+				return;
+			}
+			if (!parseRoleKey(trimmed)) {
+				ctx.ui.notify(`Usage: /config ${setting.id} <provider/model[:thinking]>${setting.allowAuto ? " | auto" : ""}`, "error");
+				return;
+			}
+			void setting.set(trimmed);
+			ctx.ui.notify(`${setting.label} = ${trimmed}`, "info");
+			return;
+		}
+		if (!rawVal) {
 			ctx.ui.notify(`${setting.label} is ${setting.get()}. Use /config ${setting.id} ${setting.values.join("|")}`, "info");
 			return;
 		}
-		const normalized = val.toLowerCase();
+		const normalized = rawVal.toLowerCase();
 		const match = setting.values.find((v) => v.toLowerCase() === normalized);
 		if (!match) {
 			ctx.ui.notify(`Usage: /config ${setting.id} ${setting.values.join("|")}`, "error");
 			return;
 		}
-		setting.set(match);
+		void setting.set(match);
 		ctx.ui.notify(`${setting.label} = ${match}`, "info");
+	}
+
+	function findGroupShortcut(key: string): string | undefined {
+		const all = [...rootCategories(), LEGACY_SUBAGENTS_GROUP];
+		return (
+			all.find((g) => g.toLowerCase() === key) ??
+			all.find((g) => g.toLowerCase().startsWith(key))
+		);
 	}
 
 	pi.registerShortcut("alt+e", {
@@ -545,11 +794,12 @@ export default function (pi: ExtensionAPI) {
 
 	pi.registerCommand("config", {
 		description:
-			"Open Pi config. Or: /config <setting> [value], /config subagents, /config <agent>, /config <role> [auto|thinking], /config export|import",
+			"Open Pi config. Or: /config <group>, /config <setting> [value], /config subagents, /config <agent>, /config <role> [auto|thinking], /config export|import",
 		handler: async (args, ctx) => {
 			const parts = args.trim().split(/\s+/).filter(Boolean);
 			const key = parts[0]?.toLowerCase();
-			const val = parts[1]?.toLowerCase();
+			const rawVal = parts[1];
+			const val = rawVal?.toLowerCase();
 
 			if (!key) {
 				if (ctx.hasUI) await openConfigMenu(ctx);
@@ -562,7 +812,7 @@ export default function (pi: ExtensionAPI) {
 
 			const setting = getConfigSetting(key);
 			if (setting) {
-				applySetting(setting, val, ctx);
+				await applySetting(setting, rawVal, ctx);
 				return;
 			}
 
@@ -595,11 +845,18 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 
+			const group = findGroupShortcut(key);
+			if (group) {
+				if (ctx.hasUI) await openGroupMenu(group, ctx);
+				else ctx.ui.notify(buildGroupItems(group).map((i) => `  ${i.label}`).join("\n"), "info");
+				return;
+			}
+
 			const settingIds = listConfigSettings().map((s) => s.id).join(", ");
 			const agents = listUserAgentNames().join(", ");
 			const roleNames = ROLE_SPECS.map((s) => s.role).join(", ");
 			ctx.ui.notify(
-				`Usage: /config (menu), /config <${settingIds || "setting"}> [value], /config subagents, /config <${agents || "agent"}>, /config <${roleNames}>, or /config export|import`,
+				`Usage: /config (menu), /config <group>, /config <${settingIds || "setting"}> [value], /config subagents, /config <${agents || "agent"}>, /config <${roleNames}>, or /config export|import`,
 				"info",
 			);
 		},

@@ -9,7 +9,13 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { getConfigSetting, listConfigSettings } from "../_shared/config-settings.ts";
+import {
+	type ConfigSetting,
+	getConfigSetting,
+	getSettingKind,
+	isSettingPortable,
+	listConfigSettings,
+} from "../_shared/config-settings.ts";
 import {
 	configDir,
 	parseRoleKey,
@@ -109,12 +115,21 @@ function pickKeys<T extends Record<string, unknown>>(source: T, keys: readonly s
 	return out as Partial<T>;
 }
 
+function isValidPortableSettingValue(setting: ConfigSetting, value: string): boolean {
+	if (!isSettingPortable(setting)) return false;
+	const kind = getSettingKind(setting);
+	if (kind === "model") {
+		return (setting.allowAuto && value === "auto") || isModelKey(value);
+	}
+	return setting.values.includes(value);
+}
+
 export function buildPortableConfig(): PortableConfig {
 	const settings = readSettings();
 	const extensionSettings: Record<string, string> = {};
 	for (const setting of listConfigSettings()) {
 		const value = setting.get();
-		if (setting.values.includes(value)) extensionSettings[setting.id] = value;
+		if (isValidPortableSettingValue(setting, value)) extensionSettings[setting.id] = value;
 	}
 	return {
 		piConfig: PORTABLE_VERSION,
@@ -160,7 +175,7 @@ function applyExtensionSettings(values: Record<string, string>): string[] {
 	const skipped: string[] = [];
 	for (const [id, value] of Object.entries(values)) {
 		const setting = getConfigSetting(id);
-		if (setting?.values.includes(value)) setting.set(value);
+		if (setting && isValidPortableSettingValue(setting, value)) setting.set(value);
 		else skipped.push(id);
 	}
 	return skipped;
