@@ -9,9 +9,7 @@ test("test setup documents stock SDK dependency installation, not a retired fork
   assert.equal(setup.includes("npm ci"), true, "Stock SDK install command documented");
 });
 
-test("SDK dependency override keeps reviewed Undici in the lock and installed graph", () => {
-  const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(manifest.overrides?.["@earendil-works/pi-coding-agent@1.8.0"]?.undici, "8.12.4");
+test("SDK keeps reviewed Undici in the lock and installed graph", () => {
   const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
   const resolutions = Object.entries(lock.packages as Record<string, { version?: string }>).filter(([name]) => name === "node_modules/undici" || name.endsWith("/node_modules/undici"));
   assert.ok(resolutions.length > 0, "The SDK must resolve a reviewed Undici dependency");

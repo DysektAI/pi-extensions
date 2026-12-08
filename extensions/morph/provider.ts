@@ -1,8 +1,14 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { constants } from "node:fs";
-import { mkdir, open, readFile } from "fs/promises";
-import { dirname, join } from "path";
-import { isDisposedRuntimeError, warnStaleCatalog } from "../_shared/cache-first.ts";
+import { readFile } from "fs/promises";
+import { join } from "path";
+import { readAuthKey } from "../_shared/agent-dir.ts";
+import {
+	CatalogHttpError,
+	isCatalogAuthFailure,
+	isDisposedRuntimeError,
+	warnStaleCatalog,
+	writePrivateCache,
+} from "../_shared/cache-first.ts";
 
 /**
  * Morph (Morphllm) provider for pi — https://morphllm.com
@@ -40,7 +46,7 @@ import { isDisposedRuntimeError, warnStaleCatalog } from "../_shared/cache-first
  *   keeps Fast Apply / Compact / WarpGrep / Transcribe / `auto` out of `/model`.
  *
  * Auth: the key that successfully fetched the catalog is the one registered for
- * chat, so discovery and requests stay consistent. `readApiKey` checks
+ * chat, so discovery and requests stay consistent. `readAuthKey` checks
  * `auth.json` first (`{"morph": {"type": "api_key", "key": "sk-..."}}` or a bare
  * string), then `$MORPH_API_KEY`.
  *
@@ -256,21 +262,6 @@ function envFlag(name: string): boolean {
 
 export function readIncludeOptions(): IncludeOptions {
 	return { includeUnverified: envFlag("MORPH_INCLUDE_UNVERIFIED"), includePrivileged: envFlag("MORPH_INCLUDE_PRIVILEGED") };
-}
-
-/** Resolve the Morph API key. auth.json first, then $MORPH_API_KEY. */
-async function readApiKey(agentDir: string): Promise<string | undefined> {
-	try {
-		const auth = JSON.parse(await readFile(join(agentDir, "auth.json"), "utf8")) as Record<string, unknown>;
-		const entry = auth.morph;
-		if (typeof entry === "string") return entry;
-		if (entry && typeof entry === "object" && typeof (entry as { key?: unknown }).key === "string") {
-			return (entry as { key: string }).key;
-		}
-	} catch {
-		// No auth.json entry; fall back to the environment for migration/bootstrap.
-	}
-	return process.env.MORPH_API_KEY;
 }
 
 function parseCatalog(payload: unknown): CatalogModel[] | undefined {
@@ -592,12 +583,6 @@ function register(pi: ExtensionAPI, apiKey: string, snapshot: Snapshot, options:
 	});
 }
 
-class CatalogHttpError extends Error {
-	constructor(readonly status: number) {
-		super(`HTTP ${status}`);
-	}
-}
-
 async function fetchModels(apiKey: string): Promise<CatalogModel[]> {
 	const response = await fetch(`${BASE_URL}/models`, {
 		headers: { Authorization: `Bearer ${apiKey}`, "User-Agent": USER_AGENT },
@@ -632,29 +617,6 @@ async function fetchSnapshot(apiKey: string): Promise<Snapshot> {
 	return { models, pricing };
 }
 
-/** Best-effort cache write; never throws (a cache failure must not break pi). */
-async function writeSnapshot(snapshot: Snapshot, path: string): Promise<void> {
-	try {
-		await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-		// Preserve contents until permissions are private; do not use append mode,
-		// whose Windows handle lacks the FILE_WRITE_DATA access needed to truncate.
-		const file = await open(path, constants.O_WRONLY | constants.O_CREAT, 0o600);
-		try {
-			// Windows chmod only changes read-only attributes, not ACL privacy,
-			// and libuv fchmod can fail reopening an already writable handle.
-			// Windows relies on the per-user agent directory ACL; POSIX must chmod
-			// successfully before any sensitive catalog contents are written.
-			if (process.platform !== "win32") await file.chmod(0o600);
-			await file.truncate(0);
-			await file.writeFile(JSON.stringify(snapshot), "utf8");
-		} finally {
-			await file.close();
-		}
-	} catch {
-		/* cache is best-effort */
-	}
-}
-
 /** Accepts the current `{ models, pricing }` shape and the legacy bare-catalog array. */
 export function parseSnapshot(payload: unknown): Snapshot | undefined {
 	const models = parseCatalog(payload);
@@ -676,9 +638,6 @@ async function loadSnapshot(path: string): Promise<Snapshot | undefined> {
 	}
 }
 
-const isAuthFailure = (error: unknown): boolean =>
-	error instanceof CatalogHttpError && (error.status === 401 || error.status === 403);
-
 function warnAuthFailure(error: unknown): void {
 	const reason = error instanceof Error ? error.message : String(error);
 	console.warn(`[morph-provider] Authentication failed (${reason}); update the morph entry in auth.json or MORPH_API_KEY. Morph models will not be listed.`);
@@ -686,7 +645,7 @@ function warnAuthFailure(error: unknown): void {
 
 function registerColdFallback(pi: ExtensionAPI, apiKey: string, error: unknown, options: IncludeOptions): void {
 	const reason = error instanceof Error ? error.message : String(error);
-	if (isAuthFailure(error)) {
+	if (isCatalogAuthFailure(error)) {
 		warnAuthFailure(error);
 		return;
 	}
@@ -705,13 +664,13 @@ async function refreshInBackground(
 ): Promise<void> {
 	try {
 		const fresh = await fetchSnapshot(apiKey);
-		await writeSnapshot(fresh, path);
+		await writePrivateCache(path, fresh);
 		if (JSON.stringify(fresh) !== JSON.stringify(previous)) register(pi, apiKey, fresh, readIncludeOptions());
 	} catch (error) {
 		try {
 			// A refresh that finishes after the runtime shut down has nothing left to update.
 			if (isDisposedRuntimeError(error)) return;
-			if (isAuthFailure(error)) {
+			if (isCatalogAuthFailure(error)) {
 				pi.unregisterProvider("morph");
 				warnAuthFailure(error);
 				return;
@@ -726,7 +685,7 @@ async function refreshInBackground(
 export async function morphProvider(pi: ExtensionAPI, agentDir: string): Promise<{ refresh?: Promise<void> }> {
 	const path = join(agentDir, ".cache", "morph-models.json");
 	const options = readIncludeOptions();
-	const apiKey = await readApiKey(agentDir);
+	const apiKey = await readAuthKey(agentDir, "morph", "MORPH_API_KEY");
 	if (!apiKey) {
 		console.warn(
 			"[morph-provider] No API key found — set MORPH_API_KEY or add a `morph` entry to ~/.pi/agent/auth.json. Morph models will not be listed.",
@@ -742,7 +701,7 @@ export async function morphProvider(pi: ExtensionAPI, agentDir: string): Promise
 
 	try {
 		const fresh = await fetchSnapshot(apiKey);
-		await writeSnapshot(fresh, path);
+		await writePrivateCache(path, fresh);
 		register(pi, apiKey, fresh, options);
 	} catch (error) {
 		registerColdFallback(pi, apiKey, error, options);

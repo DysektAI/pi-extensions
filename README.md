@@ -7,11 +7,16 @@ Public-safe [Pi](https://github.com/earendil-works/pi) coding-agent extensions f
 Install once, then customize via `/config` or granular package filters.
 
 > [!NOTE]
-> **Separate integration packages:** LSP tools and `/lsp` live in [DysektAI/pi-lsp](https://github.com/DysektAI/pi-lsp). Discord now lives in [DysektAI/pi-cord](https://github.com/DysektAI/pi-cord). Their old entries were removed to avoid duplicate tool registration.
+> These features moved to their own packages and are no longer bundled here, so
+> their tools are not registered twice. Install the ones you use with
+> `pi install git:github.com/DysektAI/<package>`:
 >
-> **Release gate:** Do not merge or release this extraction until `pi-cord` is available on its default branch and a real Pi loader verifies exactly one `discord` tool. Until then, keep pi-extensions v0.5.2 with its bundled Discord integration.
->
-> **Discord migration (v0.6.0):** After that gate passes, install `pi install git:github.com/DysektAI/pi-cord` before updating this package. Existing Discord environment variables and `discord.json` paths remain supported. The standalone package retains explicit, unsupported user-token access, adds confirmation for every write, and documents Discord's account-policy risks.
+> - LSP tools and `/lsp`: [pi-lsp](https://github.com/DysektAI/pi-lsp)
+> - Discord: [pi-cord](https://github.com/DysektAI/pi-cord). Existing Discord environment variables and `discord.json` paths still work.
+> - Task Tracker: [pi-task-tracker](https://github.com/DysektAI/pi-task-tracker). Existing task state stays in Pi session history.
+> - Goal: [pi-goal](https://github.com/DysektAI/pi-goal). It reads the judge model from `/config` and restores saved goals from Pi sessions.
+> - TypeSafe Jev (`typesafe_ask`, `/jev`, and the Jev skills): [pi-jev](https://github.com/DysektAI/pi-jev)
+> - Windows Desktop, with its Python driver: [pi-windows-desktop](https://github.com/DysektAI/pi-windows-desktop)
 
 
 ## Composer suggestions
@@ -75,8 +80,6 @@ AI Agent Kit already sets this; standalone installations need this setting.
 
 ### Execution & Context
 - **`context-management`**: Proactive `turn_end` context compaction before Pi's native limits (`compaction.maxContextTokens`, per-model caps, GPT-5.6 family bounds) and `/clear-implement` clean handoffs ([details](#context-management--clear-implement)).
-- **Task Tracker** moved to [`pi-task-tracker`](https://github.com/DysektAI/pi-task-tracker). Existing task state stays in Pi session history.
-- **Goal** moved to [`pi-goal`](https://github.com/DysektAI/pi-goal). It still reads the judge preference from `/config` and restores saved goals from Pi sessions.
 - **`subagent`**: Child agent delegation (`scout`, `plan`, `implement`, `review`) with runtime model resolution from `model-roles.json` ([docs](extensions/subagent/README.md)).
 
 ### Providers & Routing
@@ -96,11 +99,8 @@ AI Agent Kit already sets this; standalone installations need this setting.
 - **`pool-guard`**: Request feedback for [AI Agent Kit](https://github.com/DysektAI/ai-agent-kit) key pools. Benches credentials with auth or quota failures and passes `Retry-After` to the pool engine. OpenRouter upstream limits and policy denials leave the credential selected. Successful paid-model replies can promote an exhausted OpenRouter credential back into the active pool. A session on a pool with no usable credential can switch to the first usable candidate, checking Pi's default model and then the session scope. Set `POOL_PYTHON` if `python3` is not on PATH.
 
 ### Integrations & Skills
-- **TypeSafe Jev** is available as the optional [`pi-jev` package](https://github.com/DysektAI/pi-jev), which includes `typesafe_ask`, `/jev`, and both Jev skills.
-- **`web-search`**: Brave and DuckDuckGo web search and page fetch tools ([docs](extensions/web-search.README.md)).
+- **`web-search`**: Brave, DuckDuckGo, and opt-in SearXNG web search and page fetch tools ([docs](extensions/web-search.README.md)).
 - **`context7`**: Documentation query tools powered by Context7 CLI.
-- **Discord (separate package)**: Install [pi-cord](https://github.com/DysektAI/pi-cord) for the `discord` REST tool, multi-account selection, approved writes, and rate-limit handling. It is no longer bundled here.
-- **Windows Desktop** is available as the opt-in [`pi-windows-desktop` package](https://github.com/DysektAI/pi-windows-desktop), with its Python driver included.
 - **`auto-update`**: Opt-in automatic package update checks on startup or via `/auto-update`.
 
 ---
@@ -108,7 +108,7 @@ AI Agent Kit already sets this; standalone installations need this setting.
 ## Operational Details
 
 ### Configuration (`/config`)
-`extensions/config.ts` manages settings registered dynamically by other extensions via `registerConfigSetting` (`_shared/config-settings.ts`).
+`extensions/config/index.ts` manages settings registered dynamically by other extensions via `registerConfigSetting` (`_shared/config-settings.ts`).
 Model roles (`recap`, `title`, `judge`) and ordered subagent fallback chains (`subagentModels`, `agentModels`) persist in `~/.pi/agent/model-roles.json`. Subagents resolve their model chain at spawn time, keeping agent markdown files clean of environment-specific model pins.
 `/config export` (or `alt+e`) copies those model choices plus `defaultProvider`, `defaultModel`, `defaultThinkingLevel`, `enabledModels`, `modelThinkingLevels` and registered settings as JSON; `/config import` on another machine (Windows ↔ WSL) pastes it, replaces those choices with the exported set (model and settings choices the export lacks are cleared; registered settings it lacks keep their value), then reloads. Only allowlisted keys and registered settings whose value is one of their declared `values` travel, so API keys and auth never leave the machine; never register a secret as a setting. Model keys are validated, and a failed import restores both files and any settings it changed.
 
@@ -137,10 +137,10 @@ Filter extensions in `~/.pi/agent/settings.json` using inclusion (`path`) or exc
     {
       "source": "git:github.com/DysektAI/pi-extensions",
       "extensions": [
-        "extensions/config.ts",
+        "extensions/config/**",
         "extensions/session-recap.ts",
         "extensions/context-management.ts",
-        "!extensions/discord.ts"
+        "!extensions/subagent/**"
       ]
     }
   ]

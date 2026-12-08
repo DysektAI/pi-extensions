@@ -1,8 +1,17 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { constants, readFileSync } from "node:fs";
-import { mkdir, open, readFile } from "fs/promises";
-import { dirname, join } from "path";
-import { type CacheFirstResult, nonEmpty, registerCacheFirst, warnStaleCatalog } from "../_shared/cache-first.ts";
+import { readFileSync } from "node:fs";
+import { readFile } from "fs/promises";
+import { join } from "path";
+import { readAuthKey } from "../_shared/agent-dir.ts";
+import {
+	CatalogHttpError,
+	type CacheFirstResult,
+	isCatalogAuthFailure,
+	nonEmpty,
+	registerCacheFirst,
+	warnStaleCatalog,
+	writePrivateCache,
+} from "../_shared/cache-first.ts";
 
 /**
  * DysektLB provider for pi.
@@ -20,7 +29,7 @@ import { type CacheFirstResult, nonEmpty, registerCacheFirst, warnStaleCatalog }
  *
  * Auth: the key that successfully fetched the catalog is the one registered
  * for chat, so discovery and requests stay consistent and `auth.json` works
- * without a shell-inherited env var. `readApiKey` checks `auth.json` first,
+ * without a shell-inherited env var. `readAuthKey` checks `auth.json` first,
  * then `$DYSEKTLB_API_KEY`.
  *
  * Resilience:
@@ -144,22 +153,6 @@ function thinkingLevelMap(model: DysektLBModel) {
 		xhigh: levels.includes("xhigh") || isDeepSeekV4 || isZoyiGpt6 ? "xhigh" : null,
 		max: levels.includes("max") || isDeepSeekV4 || isZoyiGpt6 ? "max" : null,
 	};
-}
-
-/** Resolve the DysektLB API key for the startup model-list fetch.
- * auth.json first (works without a shell env var), then $DYSEKTLB_API_KEY. */
-async function readApiKey(agentDir: string): Promise<string | undefined> {
-	try {
-		const auth = JSON.parse(await readFile(join(agentDir, "auth.json"), "utf8")) as Record<string, unknown>;
-		const entry = auth.dysektlb;
-		if (typeof entry === "string") return entry;
-		if (entry && typeof entry === "object" && typeof (entry as { key?: unknown }).key === "string") {
-			return (entry as { key: string }).key;
-		}
-	} catch {
-		// No auth.json entry; fall back to the environment for migration/bootstrap.
-	}
-	if (process.env.DYSEKTLB_API_KEY) return process.env.DYSEKTLB_API_KEY;
 }
 
 export function usesResponsesApi(model: DysektLBModel): boolean {
@@ -289,12 +282,6 @@ export function extractModels(payload: unknown): DysektLBModel[] {
 	return entries.every(isCatalogModel) ? entries as DysektLBModel[] : [];
 }
 
-class CatalogHttpError extends Error {
-	constructor(readonly status: number) {
-		super(`HTTP ${status}`);
-	}
-}
-
 async function fetchModels(apiKey: string, baseUrl: string): Promise<DysektLBModel[]> {
 	const response = await fetch(`${baseUrl}/models`, {
 		headers: { Authorization: `Bearer ${apiKey}`, "User-Agent": USER_AGENT },
@@ -306,26 +293,6 @@ async function fetchModels(apiKey: string, baseUrl: string): Promise<DysektLBMod
 	const models = extractModels(await response.json());
 	if (models.length === 0) throw new Error("no models returned for this key");
 	return models;
-}
-
-/** Best-effort cache write; never throws (a cache failure must not break pi). */
-async function writeCache(models: DysektLBModel[], path: string): Promise<void> {
-	try {
-		await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-		// Avoid truncation until POSIX permissions are private; append mode lacks
-		// Windows FILE_WRITE_DATA access needed for the subsequent truncation.
-		const file = await open(path, constants.O_WRONLY | constants.O_CREAT, 0o600);
-		try {
-			// Windows relies on the per-user directory ACL, not POSIX chmod.
-			if (process.platform !== "win32") await file.chmod(0o600);
-			await file.truncate(0);
-			await file.writeFile(JSON.stringify(models), "utf8");
-		} finally {
-			await file.close();
-		}
-	} catch {
-		/* cache is best-effort */
-	}
 }
 
 async function loadCache(path: string): Promise<DysektLBModel[]> {
@@ -351,12 +318,9 @@ function register(pi: ExtensionAPI, apiKey: string, models: DysektLBModel[], bas
 	});
 }
 
-const isAuthFailure = (error: unknown): boolean =>
-	error instanceof CatalogHttpError && (error.status === 401 || error.status === 403);
-
 function warnColdFailure(error: unknown, baseUrl: string): void {
 	const reason = error instanceof Error ? error.message : String(error);
-	if (isAuthFailure(error)) {
+	if (isCatalogAuthFailure(error)) {
 		console.warn(`[dysektlb-provider] Authentication failed (${reason}); update the dysektlb entry in auth.json or DYSEKTLB_API_KEY. DysektLB models will not be listed.`);
 		return;
 	}
@@ -368,7 +332,7 @@ function warnColdFailure(error: unknown, baseUrl: string): void {
 export async function dysektlbProvider(pi: ExtensionAPI, agentDir: string): Promise<CacheFirstResult> {
 	const baseUrl = resolveBaseUrl(agentDir);
 	const path = join(agentDir, ".cache", "dysektlb-models.json");
-	const apiKey = await readApiKey(agentDir);
+	const apiKey = await readAuthKey(agentDir, "dysektlb", "DYSEKTLB_API_KEY");
 	if (!apiKey) {
 		console.warn(
 			"[dysektlb-provider] No API key found — set DYSEKTLB_API_KEY or add a `dysektlb` entry to ~/.pi/agent/auth.json. DysektLB models will not be listed.",
@@ -379,11 +343,11 @@ export async function dysektlbProvider(pi: ExtensionAPI, agentDir: string): Prom
 	return registerCacheFirst({
 		loadCache: async () => nonEmpty(await loadCache(path)),
 		fetchFresh: () => fetchModels(apiKey, baseUrl),
-		saveCache: (models) => writeCache(models, path),
+		saveCache: (models) => writePrivateCache(path, models),
 		register: (models) => register(pi, apiKey, models, baseUrl),
 		onColdFailure: (error) => warnColdFailure(error, baseUrl),
 		onRefreshFailure: (error) => {
-			if (!isAuthFailure(error)) return warnStaleCatalog("dysektlb-provider", error);
+			if (!isCatalogAuthFailure(error)) return warnStaleCatalog("dysektlb-provider", error);
 			pi.unregisterProvider("dysektlb");
 			warnColdFailure(error, baseUrl);
 		},

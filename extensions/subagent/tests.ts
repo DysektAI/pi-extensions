@@ -4,7 +4,7 @@
  * Pure helper tests run without a live Pi environment.
  *
  * Run with:
- *   npx tsx --test extensions/subagent/tests.ts
+ *   node --test extensions/subagent/tests.ts
  */
 
 import { describe, it } from "node:test";

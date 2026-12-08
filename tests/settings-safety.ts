@@ -3,7 +3,7 @@ import {test} from "node:test";
 import {mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-// Stock runtime integration requires Node 22.19+; pure warning tests run on Node 20.
+// Stock runtime integration requires Node 22.19+.
 import { supportsStockSdk } from "./node-version.ts";
 const supportsSdk = supportsStockSdk(process.versions.node);
 const sdk = supportsSdk ? await import("@earendil-works/pi-coding-agent") : undefined;

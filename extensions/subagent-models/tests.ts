@@ -7,7 +7,7 @@
  * PI_CODING_AGENT_DIR so the real ~/.pi/agent is never touched.
  *
  * Run with:
- *   npx tsx --test extensions/subagent-models/tests.ts
+ *   node --test extensions/subagent-models/tests.ts
  */
 
 import { describe, it, beforeEach, afterEach } from "node:test";

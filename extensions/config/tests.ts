@@ -10,7 +10,7 @@
  * ~/.pi/agent/model-roles.json is never touched.
  *
  * Run with:
- *   npx tsx --test extensions/config/tests.ts
+ *   node --test extensions/config/tests.ts
  */
 
 import { describe, it, beforeEach, afterEach } from "node:test";

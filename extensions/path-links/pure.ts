@@ -68,12 +68,15 @@ export function linkifyInlineCode(markdown: string, render: (code: string) => st
 export class ExistsCache {
 	private readonly positives = new Set<string>();
 	private readonly negatives = new Map<string, number>();
+	private readonly exists: (path: string) => boolean;
+	private readonly negativeTtlMs: number;
+	private readonly now: () => number;
 
-	constructor(
-		private readonly exists: (path: string) => boolean,
-		private readonly negativeTtlMs = 5000,
-		private readonly now: () => number = Date.now,
-	) {}
+	constructor(exists: (path: string) => boolean, negativeTtlMs = 5000, now: () => number = Date.now) {
+		this.exists = exists;
+		this.negativeTtlMs = negativeTtlMs;
+		this.now = now;
+	}
 
 	has(path: string): boolean {
 		if (this.positives.has(path)) return true;

@@ -60,7 +60,7 @@ directories (`devin-worker`, `orca-*`, etc.).
 
 ## Splitting `/config` and recap
 
-- `extensions/config.ts` — command + role pickers + registry menu
+- `extensions/config/index.ts` — command + role pickers + registry menu
 - `extensions/session-recap.ts` — recap footer only; registers `recaps` setting
 - `_shared/config-settings.ts` — `registerConfigSetting` API
 - `_shared/model-roles.ts` — role storage helpers
@@ -69,8 +69,8 @@ Other extensions should register settings rather than re-registering `/config`.
 
 ## Tests
 
-Pure-helper unit tests run with the Node test runner via `tsx` — no live Pi
-runtime or API keys needed:
+Unit tests run with the built-in Node test runner, which strips TypeScript
+types natively (no `tsx`). No live Pi runtime or API keys are needed:
 
 ```bash
 npm test
@@ -80,33 +80,34 @@ Run `npm run verify` before pushing. It runs the strict TypeScript check across
 all extensions and tests, then the unit tests. `npm run typecheck` runs only the
 type check. The pinned Pi SDK development dependencies provide the same types
 to the editor; run `npm ci` after updating this checkout.
-This package and the Pi 1.6 SDK require Node 22.19 or newer.
-Scoped overrides pin the SDK's development dependencies: `undici@8.12.4`
-and `minimatch@11.0.8`. The matcher addresses GHSA-g3hv-75wg-m249
-and the later GHSA-cf2h-pxjq-68xw and GHSA-hqmv-qgp3-jx75 advisories.
-Both are vetted security pins: `minimatch` comes from
-`isaacs`, and `undici` from the Node.js/undici project. They carry no install
-scripts. Pi 1.6.0 pins the affected `minimatch@11.0.3`. This override
-applies to the unbundled SDK used for development.
-Neither reaches the packed output: the SDK is a
+Use Node 22.19+ on the 22.x line, or Node 23.8+. Earlier Node 23 releases lack the Zstandard support required by the locked Pi SDK dependencies.
+`overrides` keeps two development-only pins: `minimatch@11.0.10` for
+`pi-coding-agent@1.8.0` (which pins 11.0.9), a vetted security pin from
+`isaacs` with no install scripts, and `standardwebhooks@1.1.1` (pulled in by
+`@anthropic-ai/sdk`). `pi-coding-agent@1.8.0` pins the vetted `undici@8.12.4`
+itself, and `tests/sdk-dependencies.ts` checks that it stays resolved.
+Neither pin reaches the packed output: the SDK is a
 devDependency and `npm pack` ships no `node_modules`. CI still audits the full
 development dependency graph — do not downgrade the SDK with
 `npm audit fix --force` or omit development dependencies to bypass that gate.
 
-Test files live next to the code they cover as `extensions/<name>/tests.ts` and
-must only import from dependency-free modules (e.g. `pure.ts`, `client.ts`),
-never from `@earendil-works/*`. When you add a new test file, append it to the
-`test` script in `package.json` — CI (`.github/workflows/ci.yml`) runs
-`npm run verify` on every push to `main` and every PR, on Ubuntu, Windows, and
-macOS across Node 22 and 24.
+Test files live next to the code they cover as `extensions/<name>/tests.ts`
+(shared helpers use `extensions/_shared/<name>.tests.ts`); the `test` script
+picks both up by glob. Repository-level tests in `tests/` are listed
+explicitly, so add new ones to the `test` script. Tests run without a
+transpiler, so use `.ts` extensions on relative imports and only erasable
+TypeScript syntax (no enums, namespaces, or parameter properties);
+`erasableSyntaxOnly` in `tsconfig.json` enforces this. Prefer importing
+dependency-free modules (e.g. `pure.ts`) over `@earendil-works/*`.
+CI (`.github/workflows/ci.yml`) runs `npm run verify` on every push to `main`
+and every PR, on Ubuntu, Windows, and macOS across Node 22 and 24.
 
 ## Secrets
 
 No shipped extension may contain a live credential, trial key, or fallback token.
-[`pi-jev`](https://github.com/DysektAI/pi-jev) is the reference pattern: a machine-private `~/.pi/agent/auth.json`
-entry (env var as fallback) and no network call when unconfigured.
-`TYPESAFE_AUTO` gates automatic prompt pre-checks. Explicit `typesafe_ask` calls
-send the supplied state and questions.
+The reference pattern is a machine-private `~/.pi/agent/auth.json` entry (env var
+as fallback; see `readAuthKey` in `extensions/_shared/agent-dir.ts`) and no
+network call when unconfigured.
 
 ## Releases
 

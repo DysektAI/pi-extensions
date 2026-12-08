@@ -9,23 +9,11 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
+import { readAuthKey } from "../_shared/agent-dir.ts";
 import { type CacheFirstResult, nonEmpty, registerCacheFirst, warnStaleCatalog } from "../_shared/cache-first.ts";
 import { extractModels, SYNTHETIC_BASE_URL, type SyntheticModel, toPiModel } from "./pure.ts";
 
 const FETCH_TIMEOUT_MS = 10000;
-
-async function readApiKey(): Promise<string | undefined> {
-	try {
-		const auth = JSON.parse(await readFile(join(getAgentDir(), "auth.json"), "utf8")) as Record<string, unknown>;
-		const entry = auth.synthetic;
-		if (typeof entry === "string") return entry;
-		const key = (entry as { key?: unknown } | undefined)?.key;
-		if (typeof key === "string") return key;
-	} catch {
-		// Fall back to the environment.
-	}
-	return process.env.SYNTHETIC_API_KEY || undefined;
-}
 
 const cachePath = () => join(getAgentDir(), ".cache", "synthetic-models.json");
 
@@ -77,7 +65,7 @@ function register(pi: ExtensionAPI, apiKey: string, catalog: SyntheticModel[]): 
 const isAuthFailure = (error: unknown): boolean => [401, 403].includes((error as { status?: number }).status ?? 0);
 
 export default async function syntheticProvider(pi: ExtensionAPI): Promise<CacheFirstResult> {
-	const apiKey = await readApiKey();
+	const apiKey = await readAuthKey(getAgentDir(), "synthetic", "SYNTHETIC_API_KEY");
 	if (!apiKey) return {};
 
 	return registerCacheFirst({

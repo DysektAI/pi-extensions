@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import {
 	mkdtempSync,
-	mkdirSync,
 	existsSync,
-	writeFileSync,
 	readdirSync,
 	rmSync,
 } from "node:fs";
@@ -30,7 +28,7 @@ import {
 	withOpenCodeCompat,
 	formatOpenCodeSessionId,
 	OPENCODE_CLIENT_USER_AGENT,
-} from "../extensions/opencode-compat/compat.js";
+} from "../extensions/opencode-compat/compat.ts";
 /** Give a native provider a fixed key while keeping its stream handlers (test fixture). */
 function setNativeKey(registry: any, id: string, key: string) {
 	const provider = registry.getProvider(id);

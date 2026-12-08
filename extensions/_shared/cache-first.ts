@@ -1,3 +1,7 @@
+import { constants } from "node:fs";
+import { mkdir, open } from "node:fs/promises";
+import { dirname } from "node:path";
+
 /**
  * Cache-first catalog registration for network-backed providers.
  *
@@ -64,5 +68,41 @@ async function refreshInBackground<T>(catalog: CacheFirstCatalog<T>, previous: s
 		} catch {
 			// A reloaded extension's API is inactive; nothing is left to update.
 		}
+	}
+}
+
+/** Non-OK catalog response; `status` separates rejected keys from transient failures. */
+export class CatalogHttpError extends Error {
+	readonly status: number;
+
+	constructor(status: number) {
+		super(`HTTP ${status}`);
+		this.status = status;
+	}
+}
+
+export const isCatalogAuthFailure = (error: unknown): boolean =>
+	error instanceof CatalogHttpError && (error.status === 401 || error.status === 403);
+
+/** Best-effort catalog cache write that keeps the file private (0600) before writing contents. */
+export async function writePrivateCache(path: string, value: unknown): Promise<void> {
+	try {
+		await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+		// Preserve contents until permissions are private; do not use append mode,
+		// whose Windows handle lacks the FILE_WRITE_DATA access needed to truncate.
+		const file = await open(path, constants.O_WRONLY | constants.O_CREAT, 0o600);
+		try {
+			// Windows chmod only changes read-only attributes, not ACL privacy,
+			// and libuv fchmod can fail reopening an already writable handle.
+			// Windows relies on the per-user agent directory ACL; POSIX must chmod
+			// successfully before any sensitive catalog contents are written.
+			if (process.platform !== "win32") await file.chmod(0o600);
+			await file.truncate(0);
+			await file.writeFile(JSON.stringify(value), "utf8");
+		} finally {
+			await file.close();
+		}
+	} catch {
+		/* cache is best-effort */
 	}
 }
