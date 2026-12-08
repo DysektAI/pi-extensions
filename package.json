@@ -51,16 +51,10 @@
     "README.md"
   ],
   "overrides": {
-    "@earendil-works/chord": "1.0.0",
-    "@earendil-works/pi-codemode": "1.8.0",
-    "@earendil-works/pi-mcp": "1.8.0",
-    "@earendil-works/pi-telemetry": "1.8.0",
     "@earendil-works/pi-coding-agent@1.8.0": {
-      "undici": "8.12.4",
       "minimatch": "11.0.10"
     },
-    "standardwebhooks": "1.1.1",
-    "ws": "8.23.1"
+    "standardwebhooks": "1.1.1"
   },
   "dependencies": {
     "proper-lockfile": "4.1.2"
