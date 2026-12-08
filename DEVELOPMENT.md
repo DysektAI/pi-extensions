@@ -103,9 +103,10 @@ macOS across Node 22 and 24.
 ## Secrets
 
 No shipped extension may contain a live credential, trial key, or fallback token.
-`typesafe` is the reference pattern: a machine-private `~/.pi/agent/auth.json`
-entry (env var as fallback), no network call when unconfigured, and
-`TYPESAFE_AUTO` opt-in for anything that transmits prompt text.
+[`pi-jev`](https://github.com/DysektAI/pi-jev) is the reference pattern: a machine-private `~/.pi/agent/auth.json`
+entry (env var as fallback) and no network call when unconfigured.
+`TYPESAFE_AUTO` gates automatic prompt pre-checks. Explicit `typesafe_ask` calls
+send the supplied state and questions.
 
 ## Releases
 

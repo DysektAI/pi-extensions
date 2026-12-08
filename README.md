@@ -96,7 +96,7 @@ AI Agent Kit already sets this; standalone installations need this setting.
 - **`pool-guard`**: Request feedback for [AI Agent Kit](https://github.com/DysektAI/ai-agent-kit) key pools. Benches credentials with auth or quota failures and passes `Retry-After` to the pool engine. OpenRouter upstream limits and policy denials leave the credential selected. Successful paid-model replies can promote an exhausted OpenRouter credential back into the active pool. A session on a pool with no usable credential can switch to the first usable candidate, checking Pi's default model and then the session scope. Set `POOL_PYTHON` if `python3` is not on PATH.
 
 ### Integrations & Skills
-- **`typesafe`**: TypeSafe Jev bounded judgment model (`typesafe_ask` tool, `/jev`). Key from `auth.json` (`typesafe`) or `TYPESAFE_API_KEY`. Pre-checks stay disabled unless `TYPESAFE_AUTO=on` ([docs](extensions/typesafe/README.md)). Bundles `skills/typesafe-ai` and `skills/jev-judgments`.
+- **TypeSafe Jev** is available as the optional [`pi-jev` package](https://github.com/DysektAI/pi-jev), which includes `typesafe_ask`, `/jev`, and both Jev skills.
 - **`web-search`**: Brave and DuckDuckGo web search and page fetch tools ([docs](extensions/web-search.README.md)).
 - **`context7`**: Documentation query tools powered by Context7 CLI.
 - **Discord (separate package)**: Install [pi-cord](https://github.com/DysektAI/pi-cord) for the `discord` REST tool, multi-account selection, approved writes, and rate-limit handling. It is no longer bundled here.
@@ -128,11 +128,6 @@ Pi loads extensions one at a time, so a provider that awaits its `/models` fetch
 - Enforces `compaction.maxContextTokens` and per-model limits (`compaction.modelOverrides`), compacting early to preserve buffer.
 - Built-in bounds respect model-specific limits (e.g. GPT-5.6 family: Sol/Terra 200K, Luna 500K).
 - `/clear-implement [notes]`: Generates an implementation-ready handoff summary, starts a clean session without brainstorming history, and immediately prompts the new session to begin. Original sessions remain accessible via `/resume`.
-
-### TypeSafe / Jev Privacy Guarantee
-`extensions/typesafe` reads credentials from `~/.pi/agent/auth.json` (`{ "typesafe": { "type": "api_key", "key": "..." } }`).
-- By default, prompt text is never transmitted without explicit `typesafe_ask` calls.
-- Automated per-prompt safety pre-checks require `TYPESAFE_AUTO=on`. Run `/jev` to verify configuration.
 
 ### Selective Extension Loading
 Filter extensions in `~/.pi/agent/settings.json` using inclusion (`path`) or exclusion (`!path`):
