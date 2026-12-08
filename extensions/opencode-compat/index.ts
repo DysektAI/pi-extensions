@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { withOpenCodeCompat } from "./compat.js";
+import { withOpenCodeCompat } from "./compat.ts";
 
 /** Install after startup auth registrations so credential pools retain their initial key. */
 export default function opencodeCompat(pi: ExtensionAPI) {

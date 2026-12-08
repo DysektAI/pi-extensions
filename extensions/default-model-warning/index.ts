@@ -1,5 +1,5 @@
 import { getAgentDir, SettingsManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createDefaultModelCheck } from "./pure.js";
+import { createDefaultModelCheck } from "./pure.ts";
 
 /**
  * Stock 1.4.0 APIs: docs/extensions.md (session lifecycle, ctx.ui.notify),

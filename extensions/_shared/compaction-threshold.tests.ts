@@ -1,5 +1,5 @@
 /**
- * Run with: npx tsx --test extensions/_shared/compaction-threshold.tests.ts
+ * Run with: node --test extensions/_shared/compaction-threshold.tests.ts
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";

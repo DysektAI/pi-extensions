@@ -24,7 +24,7 @@
  * full effort enum none|minimal|low|medium|high|xhigh|max.)
  *
  * Run with:
- *   npx tsx --test extensions/tokenrouter/tests.ts
+ *   node --test extensions/tokenrouter/tests.ts
  */
 
 import { describe, it } from "node:test";

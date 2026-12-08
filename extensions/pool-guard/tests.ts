@@ -2,7 +2,7 @@
  * pool-guard tests: discovery, status/error classification, dedupe, and the
  * extension wiring against a fake pool engine (python3, no network).
  *
- * Run with: npx tsx --test extensions/pool-guard/tests.ts
+ * Run with: node --test extensions/pool-guard/tests.ts
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

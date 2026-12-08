@@ -1,5 +1,5 @@
 /**
- * Run with: npx tsx --test extensions/tool-headers/tests.ts
+ * Run with: node --test extensions/tool-headers/tests.ts
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
