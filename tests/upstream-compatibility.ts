@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import {
 	mkdtempSync,
-	mkdirSync,
 	existsSync,
-	writeFileSync,
 	readdirSync,
 	rmSync,
 } from "node:fs";
