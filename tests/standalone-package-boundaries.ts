@@ -8,3 +8,8 @@ test("Discord implementation is owned by pi-cord, not bundled twice", () => {
     assert.equal(existsSync(fileURLToPath(new URL(path, import.meta.url))), false, `${path} must stay in the standalone package`);
   }
 });
+
+test("task tracker is distributed through pi-task-tracker", () => {
+  const legacy = fileURLToPath(new URL("../extensions/task-tracker.ts", import.meta.url));
+  assert.equal(existsSync(legacy), false, "the bundled task tracker would duplicate the standalone package");
+});

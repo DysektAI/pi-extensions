@@ -75,7 +75,7 @@ AI Agent Kit already sets this; standalone installations need this setting.
 
 ### Execution & Context
 - **`context-management`**: Proactive `turn_end` context compaction before Pi's native limits (`compaction.maxContextTokens`, per-model caps, GPT-5.6 family bounds) and `/clear-implement` clean handoffs ([details](#context-management--clear-implement)).
-- **`task-tracker`**: Structured task management tools (`task_create`, `task_update`, `task_list`) with progress rendering.
+- **Task Tracker** moved to [`pi-task-tracker`](https://github.com/DysektAI/pi-task-tracker). Existing task state stays in Pi session history.
 - **`goal`**: Autonomous `/goal` execution loop with goal assessment judge ([docs](extensions/goal/docs.md)).
 - **`subagent`**: Child agent delegation (`scout`, `plan`, `implement`, `review`) with runtime model resolution from `model-roles.json` ([docs](extensions/subagent/README.md)).
 
