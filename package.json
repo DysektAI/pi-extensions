@@ -1,7 +1,7 @@
 {
   "name": "@dysektai/pi-extensions",
   "version": "0.8.1",
-  "description": "Public-safe Pi coding-agent extensions (config menu, tasks, search, goal loop, UX helpers, and more).",
+  "description": "Pi coding-agent extensions for configuration, search, context management, and the composer.",
   "keywords": [
     "pi-package",
     "pi",
