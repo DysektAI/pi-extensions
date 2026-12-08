@@ -6,7 +6,7 @@ import { getKeybindings, isKeyRelease, matchesKey, truncateToWidth } from "@eare
 import { resolveAgentDir } from "./_shared/agent-dir.ts";
 import { registerConfigSetting } from "./_shared/config-settings.ts";
 
-// Both the bundled goal extension and pi-goal persist this session entry.
+// Match pi-goal's custom entry type so existing Goal sessions still provide suggestions.
 const GOAL_ENTRY = "goal-state";
 const SETTING = "composer-suggestions";
 const INSTRUCTIONS = "Predict the next message the user might send. In their language, write one brief request for a concrete unresolved outcome. Use the supplied context as evidence. Leave the method open unless the user specified it. Avoid repeating finished work, paraphrasing earlier suggestions, or requesting secrets. Return only a JSON string of up to 160 characters, or null if there is no useful next request.";
