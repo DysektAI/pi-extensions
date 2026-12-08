@@ -469,8 +469,6 @@ function baseModel(id: string, name: string, cost: { input: number; output: numb
 	return {
 		id,
 		name,
-		contextWindow: DEFAULT_CONTEXT,
-		maxTokens: MAX_OUTPUT_CAP,
 		cost,
 		compat: compat(),
 	};
@@ -524,22 +522,7 @@ export function toPiModel(
 	};
 }
 
-/** Names of catalog IDs that were deliberately left out, split by reason. */
-function excluded(catalog: CatalogModel[], options: IncludeOptions): { privileged: string[]; unverified: string[] } {
-	const privileged: string[] = [];
-	const unverified: string[] = [];
-	for (const model of catalog) {
-		const curated = Object.hasOwn(MODEL_META, model.id) ? MODEL_META[model.id] : undefined;
-		if (!curated) {
-			if (!options.includeUnverified && isChatCapable(model)) unverified.push(model.id);
-			continue;
-		}
-		if (curated.privileged && !options.includePrivileged) privileged.push(model.id);
-	}
-	return { privileged, unverified };
-}
-
-/** Informational warnings are announced once per process; pi can load a provider more than once per session. */
+/** Keep actionable diagnostics from repeating across reloads in the same process. */
 const announced = new Set<string>();
 
 function warnOnce(message: string): void {
@@ -551,19 +534,13 @@ function warnOnce(message: string): void {
 function register(pi: ExtensionAPI, apiKey: string, snapshot: Snapshot, options: IncludeOptions): void {
 	const pricing = indexPricing(snapshot.pricing);
 	const seen = new Set<string>();
-	const models = snapshot.models.flatMap((model) => {
-		if (seen.has(model.id)) return [];
+	const models = [];
+	for (const model of snapshot.models) {
+		if (seen.has(model.id)) continue;
 		const mapped = toPiModel(model, pricing, options);
-		if (!mapped) return [];
+		if (!mapped) continue;
 		seen.add(model.id);
-		return [mapped];
-	});
-	const skipped = excluded(snapshot.models, options);
-	if (skipped.privileged.length > 0) {
-		warnOnce(`[morph-provider] Hidden ${skipped.privileged.length} approval-gated model(s): ${skipped.privileged.join(", ")}. Set MORPH_INCLUDE_PRIVILEGED=1 once your organization is approved.`);
-	}
-	if (skipped.unverified.length > 0) {
-		warnOnce(`[morph-provider] Hidden ${skipped.unverified.length} unverified or alias catalog model(s): ${skipped.unverified.join(", ")}. Set MORPH_INCLUDE_UNVERIFIED=1 to list them with unknown pricing.`);
+		models.push(mapped);
 	}
 	if (models.length === 0) {
 		pi.unregisterProvider("morph");
