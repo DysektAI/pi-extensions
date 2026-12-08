@@ -100,7 +100,7 @@ AI Agent Kit already sets this; standalone installations need this setting.
 - **`web-search`**: Brave and DuckDuckGo web search and page fetch tools ([docs](extensions/web-search.README.md)).
 - **`context7`**: Documentation query tools powered by Context7 CLI.
 - **Discord (separate package)**: Install [pi-cord](https://github.com/DysektAI/pi-cord) for the `discord` REST tool, multi-account selection, approved writes, and rate-limit handling. It is no longer bundled here.
-- **`windows-desktop`**: Native Windows desktop GUI automation driver (screenshots, input, focus) ([docs](extensions/windows-desktop/README.md)).
+- **Windows Desktop** is available as the opt-in [`pi-windows-desktop` package](https://github.com/DysektAI/pi-windows-desktop), with its Python driver included.
 - **`auto-update`**: Opt-in automatic package update checks on startup or via `/auto-update`.
 
 ---

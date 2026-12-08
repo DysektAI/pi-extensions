@@ -13,3 +13,8 @@ test("task tracker is distributed through pi-task-tracker", () => {
   const legacy = fileURLToPath(new URL("../extensions/task-tracker.ts", import.meta.url));
   assert.equal(existsSync(legacy), false, "the bundled task tracker would duplicate the standalone package");
 });
+
+test("the Windows desktop extension and driver are distributed together by pi-windows-desktop", () => {
+  const legacy = fileURLToPath(new URL("../extensions/windows-desktop/", import.meta.url));
+  assert.equal(existsSync(legacy), false, "the bundled Windows desktop extension would load by default");
+});
