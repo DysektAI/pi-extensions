@@ -120,15 +120,13 @@ export function listConfigSettingsByGroup(group: string): ConfigSetting[] {
 }
 
 /**
- * Toggle/cycle a setting to the next value in order, wrapping around
+ * Pick the next value in order, wrapping around
  * (for two-value toggles this flips on↔off).
  */
-export function cycleConfigSetting(setting: ConfigSetting): string {
+export function nextConfigSettingValue(setting: ConfigSetting): string {
 	const current = setting.get();
 	const idx = setting.values.indexOf(current);
 	// Advance to the next value (wrapping), so multi-value settings cycle through
 	// every option; unknown current values start at the first option.
-	const next = setting.values.length === 0 ? current : setting.values[(idx + 1) % setting.values.length]!;
-	void setting.set(next);
-	return next;
+	return setting.values.length === 0 ? current : setting.values[(idx + 1) % setting.values.length]!;
 }

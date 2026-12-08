@@ -94,34 +94,26 @@ export function formatSingleLineRow(
 	theme: any,
 	helpers: TuiWidthHelpers = FALLBACK_WIDTH_HELPERS,
 ): string {
-	const safeWidth = Math.max(10, width);
+	if (width <= 0) return "";
 	const prefix = isSelected ? fgOrRaw(theme, "accent", " → ") : "   ";
-	const prefixWidth = 3;
-	const maxLabelWidth = Math.max(8, safeWidth - prefixWidth);
-	const truncatedLabel = helpers.truncateToWidth(row.label, maxLabelWidth);
-	const styledLabel = isSelected
-		? fgOrRaw(theme, "accent", boldOrRaw(theme, truncatedLabel))
-		: fgOrRaw(theme, "text", truncatedLabel);
+	const available = width - 3;
+	if (available <= 0) return helpers.truncateToWidth(prefix, width);
 
 	const value = row.value?.trim();
-	if (!value) {
-		return helpers.truncateToWidth(`${prefix}${styledLabel}`, safeWidth);
-	}
-
-	const labelCellWidth = Math.min(labelColWidth, maxLabelWidth);
-	const paddedLabel =
-		helpers.visibleWidth(truncatedLabel) < labelCellWidth
-			? padRightVisible(styledLabel, labelCellWidth, helpers.visibleWidth)
-			: styledLabel;
+	const labelCellWidth = Math.min(labelColWidth, available);
 	const gap = "  ";
-	const remaining = safeWidth - prefixWidth - helpers.visibleWidth(paddedLabel) - gap.length;
-	if (remaining <= 3) {
-		return helpers.truncateToWidth(`${prefix}${styledLabel}`, safeWidth);
-	}
+	const remaining = available - labelCellWidth - gap.length;
+	const showValue = Boolean(value) && remaining > 3;
+	const label = helpers.truncateToWidth(row.label, showValue ? labelCellWidth : available);
+	const styledLabel = isSelected
+		? fgOrRaw(theme, "accent", boldOrRaw(theme, label))
+		: fgOrRaw(theme, "text", label);
+	if (!showValue) return `${prefix}${styledLabel}`;
 
-	const truncatedValue = helpers.truncateToWidth(value, remaining);
+	const paddedLabel = padRightVisible(styledLabel, labelCellWidth, helpers.visibleWidth);
+	const truncatedValue = helpers.truncateToWidth(value!, remaining);
 	const styledValue = fgOrRaw(theme, isSelected ? "text" : "muted", truncatedValue);
-	return helpers.truncateToWidth(`${prefix}${paddedLabel}${gap}${styledValue}`, safeWidth);
+	return `${prefix}${paddedLabel}${gap}${styledValue}`;
 }
 
 function isKeyMatch(kb: any, data: string, action: string, fallbacks: readonly string[]): boolean {
@@ -193,7 +185,8 @@ export class ConfigMenuComponent {
 	}
 
 	render(width: number): string[] {
-		const innerWidth = Math.max(20, width);
+		const innerWidth = Math.floor(width);
+		if (innerWidth <= 0) return [];
 		const lines: string[] = [];
 		const border = fgOrRaw(this.theme, "border", "─".repeat(innerWidth));
 		const rows = this.options.rows;
@@ -201,7 +194,7 @@ export class ConfigMenuComponent {
 
 		lines.push(border);
 		lines.push("");
-		const titleText = this.helpers.truncateToWidth(this.options.title, innerWidth - 2);
+		const titleText = this.helpers.truncateToWidth(this.options.title, Math.max(0, innerWidth - 2));
 		lines.push(` ${fgOrRaw(this.theme, "accent", boldOrRaw(this.theme, titleText))}`);
 		lines.push("");
 
@@ -228,7 +221,7 @@ export class ConfigMenuComponent {
 			const selectedRow = rows[this.selectedIndex];
 			const details = selectedRow?.details ?? [];
 			lines.push("");
-			lines.push(` ${fgOrRaw(this.theme, "border", "─".repeat(Math.max(10, innerWidth - 2)))}`);
+			lines.push(` ${fgOrRaw(this.theme, "border", "─".repeat(Math.max(0, innerWidth - 2)))}`);
 			const headerLabel = (selectedRow?.label ?? "").replace(/^▸\s*/, "").trim();
 			lines.push(
 				this.helpers.truncateToWidth(
@@ -259,7 +252,7 @@ export class ConfigMenuComponent {
 		lines.push(fgOrRaw(this.theme, "muted", hint));
 		lines.push("");
 		lines.push(border);
-		return lines;
+		return lines.map((line) => this.helpers.truncateToWidth(line, innerWidth));
 	}
 }
 

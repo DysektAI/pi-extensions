@@ -171,12 +171,18 @@ export function parsePortableConfig(text: string): PortableConfig {
 	};
 }
 
-function applyExtensionSettings(values: Record<string, string>): string[] {
+type PreviousSetting = [ConfigSetting, string];
+
+async function applyExtensionSettings(values: Record<string, string>, previous: PreviousSetting[]): Promise<string[]> {
 	const skipped: string[] = [];
 	for (const [id, value] of Object.entries(values)) {
 		const setting = getConfigSetting(id);
-		if (setting && isValidPortableSettingValue(setting, value)) setting.set(value);
-		else skipped.push(id);
+		if (setting && isValidPortableSettingValue(setting, value)) {
+			previous.push([setting, setting.get()]);
+			await setting.set(value);
+		} else {
+			skipped.push(id);
+		}
 	}
 	return skipped;
 }
@@ -194,20 +200,23 @@ function restoreRaw(path: string, raw: string | undefined): void {
 	else writeFileSync(path, raw);
 }
 
-function currentExtensionSettings(ids: string[]): Array<[string, string]> {
-	return ids.flatMap((id) => {
-		const setting = getConfigSetting(id);
-		return setting ? [[id, setting.get()] as [string, string]] : [];
-	});
-}
-
-function rollBack(files: Array<[string, string | undefined]>, settings: Array<[string, string]>, error: unknown): never {
-	try {
-		for (const [id, value] of settings) getConfigSetting(id)?.set(value);
-		for (const [path, raw] of files) restoreRaw(path, raw);
-	} catch {
-		throw new Error(`${(error as Error).message}; the import was only partly applied`);
+async function rollBack(files: Array<[string, string | undefined]>, settings: PreviousSetting[], error: unknown): Promise<never> {
+	let complete = true;
+	for (const [setting, value] of settings.reverse()) {
+		try {
+			await setting.set(value);
+		} catch {
+			complete = false;
+		}
 	}
+	for (const [path, raw] of files) {
+		try {
+			restoreRaw(path, raw);
+		} catch {
+			complete = false;
+		}
+	}
+	if (!complete) throw new Error(`${(error as Error).message}; the import was only partly applied`);
 	throw error;
 }
 
@@ -218,17 +227,17 @@ function rollBack(files: Array<[string, string | undefined]>, settings: Array<[s
  * Files and extension settings all change or none do.
  * Returns extension settings that are not registered here or have unknown values.
  */
-export function importPortableConfig(text: string): { skipped: string[] } {
+export async function importPortableConfig(text: string): Promise<{ skipped: string[] }> {
 	const config = parsePortableConfig(text);
 	const settings = readSettings();
 	const roles = withoutKeys(readModelRolesFile() as Record<string, unknown>, ROLE_FILE_KEYS);
 	const files = [rolesConfigPath(), settingsPath()].map((path): [string, string | undefined] => [path, readRaw(path)]);
-	const previous = currentExtensionSettings(Object.keys(config.extensionSettings));
+	const previous: PreviousSetting[] = [];
 	try {
 		writeModelRolesFile({ ...roles, ...config.modelRoles });
 		writeSettings({ ...withoutKeys(settings, SETTING_KEYS), ...config.settings });
-		return { skipped: applyExtensionSettings(config.extensionSettings) };
+		return { skipped: await applyExtensionSettings(config.extensionSettings, previous) };
 	} catch (error) {
-		rollBack(files, previous, error);
+		return rollBack(files, previous, error);
 	}
 }

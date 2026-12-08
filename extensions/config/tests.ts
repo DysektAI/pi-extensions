@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import configExtension, { agentListRow, exportConfig, parsePriority, roleModelRuntime, sharedListRow } from "./index.ts";
-import { ConfigMenuComponent, wrapIndex } from "./menu.ts";
+import { ConfigMenuComponent, formatSingleLineRow, wrapIndex } from "./menu.ts";
 import { getSubagentModels, setSubagentModels } from "../_shared/subagent-models.ts";
 import { getRoleValue, readModelRolesFile, setRoleValue } from "../_shared/model-roles.ts";
 import { registerConfigSetting } from "../_shared/config-settings.ts";
@@ -453,13 +453,16 @@ describe("/config export and import", () => {
 		assert.deepEqual(readJson(settingsFile()), { theme: "dark" });
 	});
 
-	it("rolls back files and settings when an extension setter throws", async () => {
+	it("rolls back files and settings when an async extension setter rejects", async () => {
 		const unregisterBad = registerConfigSetting({
 			id: "portable-bad",
 			label: "Portable zz broken",
 			values: ["on", "off"],
 			get: () => "on",
-			set: (v: string) => { if (v === "off") throw new Error("setter broke"); },
+			set: async (v: string) => {
+				await Promise.resolve();
+				if (v === "off") throw new Error("setter broke");
+			},
 		} as any);
 		try {
 			setSubagentModels(["opencode/mimo-v2.6-flash-free:high"]);
@@ -545,6 +548,63 @@ describe("categorized /config submenus and model/action kinds", () => {
 			assert.ok(notifications.some((n) => n.includes("Verifier mode = always")));
 		} finally {
 			unreg();
+		}
+	});
+
+	it("waits for async toggle persistence before rebuilding the menu or notifying", async () => {
+		let current = "off";
+		let finish!: () => void;
+		const gate = new Promise<void>((resolve) => { finish = resolve; });
+		const unregister = registerConfigSetting({
+			id: "async-toggle-test",
+			label: "Async toggle",
+			group: "System & Sync",
+			values: ["off", "on"],
+			get: () => current,
+			set: async (value) => { await gate; current = value; },
+		});
+		try {
+			const { ctx, notifications } = makeCtx({ mode: "rpc" });
+			const snapshots: string[][] = [];
+			ctx.ui.select = async (_title: string, choices: string[]) => {
+				snapshots.push(choices);
+				return snapshots.length === 1 ? "Async toggle: off" : undefined;
+			};
+			const pending = getHandler()("system", ctx);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			assert.equal(snapshots.length, 1);
+			assert.deepEqual(notifications, []);
+			finish();
+			await pending;
+			assert.ok(snapshots[1]?.includes("Async toggle: on"));
+			assert.deepEqual(notifications, ["Async toggle = on"]);
+		} finally {
+			finish();
+			unregister();
+		}
+	});
+
+	it("awaits a model shortcut setter and reports rejection without claiming success", async () => {
+		const unregister = registerConfigSetting({
+			id: "async-model-test",
+			label: "Async model",
+			kind: "model",
+			allowAuto: true,
+			values: [],
+			get: () => "auto",
+			set: async () => {
+				await Promise.resolve();
+				throw new Error("synthetic setter failure");
+			},
+		});
+		try {
+			const { ctx, notifications } = makeCtx({ hasUI: false });
+			await getHandler()("async-model-test opencode/model:high", ctx);
+			assert.deepEqual(notifications, ["Could not save Async model."]);
+			await getHandler()("async-model-test auto", ctx);
+			assert.deepEqual(notifications, ["Could not save Async model.", "Could not save Async model."]);
+		} finally {
+			unregister();
 		}
 	});
 
@@ -728,6 +788,24 @@ describe("ConfigMenuComponent wrap-around and clean layout", () => {
 		// Cancel triggers onCancel
 		menu.handleInput("\x1b");
 		assert.equal(canceled, true);
+	});
+
+	it("bounds narrow frames including scroll/detail hints and aligns long labels", async () => {
+		const long = { label: "Very long label that exceeds the column", value: "on" };
+		const short = { label: "Short", value: "on" };
+		const details = Array.from({ length: 12 }, (_, index) => ({ label: `Detail ${index}`, value: "value" }));
+		const helpers = await import("@earendil-works/pi-tui");
+		const menu = new ConfigMenuComponent(
+			undefined, undefined, undefined,
+			{ title: "Wide menu title", rows: [{ ...long, details }, short], maxVisible: 1 },
+			() => {}, () => {}, helpers,
+		);
+		for (const width of [1, 2, 8, 15, 19, 20, 64]) {
+			assert.ok(menu.render(width).every((line) => helpers.visibleWidth(line) <= width), `render overflowed ${width} columns`);
+		}
+		const aligned = [short, long].map((row) => formatSingleLineRow(row, 16, false, 60, undefined));
+		assert.ok(aligned.every((line) => line.endsWith("on")));
+		assert.equal(aligned[0]!.length, aligned[1]!.length);
 	});
 
 	it("renders clean TUI root menu via ctx.ui.custom without inline category dumps", async () => {

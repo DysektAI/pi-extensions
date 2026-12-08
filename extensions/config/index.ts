@@ -30,7 +30,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { ModelSelectorComponent } from "@earendil-works/pi-coding-agent";
 import {
-	cycleConfigSetting,
+	nextConfigSettingValue,
 	getConfigSetting,
 	getSettingKind,
 	listConfigGroups,
@@ -126,7 +126,7 @@ export async function importConfig(ctx: any): Promise<void> {
 	const text = await ctx.ui.editor("Paste a /config export, then submit");
 	if (!text?.trim()) return;
 	try {
-		const { skipped } = importPortableConfig(text);
+		const { skipped } = await importPortableConfig(text);
 		const note = skipped.length ? ` Skipped unknown settings: ${skipped.join(", ")}.` : "";
 		ctx.ui.notify(`Pi config imported; reloading.${note}`, "info");
 	} catch (error) {
@@ -608,6 +608,16 @@ export default function (pi: ExtensionAPI) {
 		};
 	}
 
+	async function saveSetting(setting: ConfigSetting, value: string, ctx: any): Promise<void> {
+		try {
+			await setting.set(value);
+		} catch {
+			ctx.ui.notify(`Could not save ${setting.label}.`, "error");
+			return;
+		}
+		ctx.ui.notify(`${setting.label} = ${value}`, "info");
+	}
+
 	async function configureModelSetting(setting: ConfigSetting, ctx: any): Promise<void> {
 		const current = setting.get();
 		let picked: ModelIdentity | "auto" | null;
@@ -626,16 +636,13 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (picked === null) return;
 		if (picked === "auto") {
-			await setting.set("auto");
-			ctx.ui.notify(`${setting.label} set to auto`, "info");
-			return;
+			return saveSetting(setting, "auto", ctx);
 		}
 		const currentRef = parseRoleKey(current);
 		const thinking = await pickThinking(setting.label, picked, currentRef?.thinking, ctx);
 		if (thinking === null) return;
 		const next = `${picked.provider}/${picked.id}${thinking ? `:${thinking}` : ""}`;
-		await setting.set(next);
-		ctx.ui.notify(`${setting.label} set to ${next}`, "info");
+		await saveSetting(setting, next, ctx);
 	}
 
 	async function handleEnumSetting(setting: ConfigSetting, ctx: any): Promise<void> {
@@ -655,11 +662,10 @@ export default function (pi: ExtensionAPI) {
 			if (pickedIdx === undefined) return;
 			next = setting.values[pickedIdx];
 			if (next === undefined) return;
-			await setting.set(next);
 		} else {
-			next = cycleConfigSetting(setting);
+			next = nextConfigSettingValue(setting);
 		}
-		ctx.ui.notify(`${setting.label} = ${next}`, "info");
+		await saveSetting(setting, next, ctx);
 	}
 
 	async function openGroupMenu(group: string, ctx: any): Promise<void> {
@@ -740,7 +746,7 @@ export default function (pi: ExtensionAPI) {
 		return lines.join("\n");
 	}
 
-	function applySetting(setting: ConfigSetting, rawVal: string | undefined, ctx: any): Promise<void> | void {
+	async function applySetting(setting: ConfigSetting, rawVal: string | undefined, ctx: any): Promise<void> {
 		const kind = getSettingKind(setting);
 		if (kind === "action") {
 			return setting.run?.(ctx);
@@ -753,17 +759,13 @@ export default function (pi: ExtensionAPI) {
 			}
 			const trimmed = rawVal.trim();
 			if (setting.allowAuto && trimmed.toLowerCase() === "auto") {
-				void setting.set("auto");
-				ctx.ui.notify(`${setting.label} = auto`, "info");
-				return;
+				return saveSetting(setting, "auto", ctx);
 			}
 			if (!parseRoleKey(trimmed)) {
 				ctx.ui.notify(`Usage: /config ${setting.id} <provider/model[:thinking]>${setting.allowAuto ? " | auto" : ""}`, "error");
 				return;
 			}
-			void setting.set(trimmed);
-			ctx.ui.notify(`${setting.label} = ${trimmed}`, "info");
-			return;
+			return saveSetting(setting, trimmed, ctx);
 		}
 		if (!rawVal) {
 			ctx.ui.notify(`${setting.label} is ${setting.get()}. Use /config ${setting.id} ${setting.values.join("|")}`, "info");
@@ -775,8 +777,7 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.notify(`Usage: /config ${setting.id} ${setting.values.join("|")}`, "error");
 			return;
 		}
-		void setting.set(match);
-		ctx.ui.notify(`${setting.label} = ${match}`, "info");
+		await saveSetting(setting, match, ctx);
 	}
 
 	function findGroupShortcut(key: string): string | undefined {

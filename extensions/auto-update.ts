@@ -104,8 +104,8 @@ export default function (pi: ExtensionAPI) {
 				return "off";
 			}
 		},
-		set: (v) => {
-			void setEnabled(v === "on");
+		set: async (v) => {
+			if (!(await setEnabled(v === "on"))) throw new Error("Could not update settings.json");
 		},
 	});
 	registerConfigSetting({
