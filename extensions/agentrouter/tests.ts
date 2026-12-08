@@ -375,6 +375,9 @@ test("startup refresh retries when a superseding registry refresh drops the netw
 		upstream,
 		1,
 	);
+	// The catalog unrefs its retry timer so it never holds Pi open. Without a
+	// transpiler keeping the process alive, hold the event loop until the retry runs.
+	const keepAlive = setInterval(() => {}, 1000);
 	try {
 		let calls = 0;
 		const done = new Promise<void>((resolve) => {
@@ -395,6 +398,7 @@ test("startup refresh retries when a superseding registry refresh drops the netw
 		assert.equal(calls, 2);
 		assert.equal(fetches, 1);
 	} finally {
+		clearInterval(keepAlive);
 		globalThis.fetch = original;
 	}
 });
