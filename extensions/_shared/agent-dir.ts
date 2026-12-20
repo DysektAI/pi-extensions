@@ -21,10 +21,10 @@ export function resolveAgentDir(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 /**
- * API key for `provider`: its `auth.json` entry in `agentDir` (a bare string or
- * `{ "key": "..." }`) first, so a shell env var is not required, then `process.env[envName]`.
+ * Stored API key for `provider` from `agentDir/auth.json` (a bare string or
+ * `{ "key": "..." }`), or undefined when absent or unreadable.
  */
-export async function readAuthKey(agentDir: string, provider: string, envName: string): Promise<string | undefined> {
+export async function readStoredAuthKey(agentDir: string, provider: string): Promise<string | undefined> {
 	try {
 		const auth = JSON.parse(await readFile(join(agentDir, "auth.json"), "utf8")) as Record<string, unknown>;
 		const entry = auth[provider];
@@ -33,7 +33,16 @@ export async function readAuthKey(agentDir: string, provider: string, envName: s
 			return (entry as { key: string }).key;
 		}
 	} catch {
-		// No readable auth.json entry; fall back to the environment.
+		// No readable auth.json entry.
 	}
-	return process.env[envName] || undefined;
+	return undefined;
+}
+
+/**
+ * API key for `provider`: its `auth.json` entry in `agentDir` (a bare string or
+ * `{ "key": "..." }`) first, so a shell env var is not required, then `process.env[envName]`.
+ */
+export async function readAuthKey(agentDir: string, provider: string, envName: string): Promise<string | undefined> {
+	const stored = await readStoredAuthKey(agentDir, provider);
+	return stored !== undefined ? stored : process.env[envName] || undefined;
 }

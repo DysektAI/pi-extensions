@@ -1,7 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile } from "fs/promises";
 import { join } from "path";
-import { readAuthKey } from "../_shared/agent-dir.ts";
+import { readStoredAuthKey } from "../_shared/agent-dir.ts";
 import {
 	CatalogHttpError,
 	isCatalogAuthFailure,
@@ -44,8 +46,12 @@ import {
  * - The provider also implements pi's `refreshModels` hook so `/model` picker
  *   refreshes and `pi update --models` pull the live catalog on demand.
  *
- * Auth resolution order: `vultr` entry in the agent dir's auth.json (bare string
- * or `{ type: "api_key", key }`), then `VULTR_INFERENCE_API_KEY`.
+ * Credential resolution order: `vultr` entry in the agent dir's auth.json (bare
+ * string or `{ type: "api_key", key }`), then the `vultr-pool/vultr-pool` wrapper
+ * when installed, then `VULTR_INFERENCE_API_KEY`. The pool wrapper registers as
+ * Pi's `!bash` apiKey command so every request re-runs the pick script; the
+ * catalog read runs the wrapper directly for a concrete key. A stored auth.json
+ * entry takes precedence over the pool, matching Pi's credential precedence.
  */
 
 const BASE_URL = (process.env.VULTR_BASE_URL ?? "https://api.vultrinference.com/v1").replace(/\/+$/, "");
@@ -53,6 +59,46 @@ const FETCH_TIMEOUT_MS = Number(process.env.VULTR_MODELS_TIMEOUT_MS ?? 10_000);
 const CACHE_TTL_MS = Number(process.env.VULTR_MODELS_TTL_MS ?? 5 * 60_000);
 const USER_AGENT = "vultr-pi/1.0";
 const DEFAULT_CONTEXT = 131_072;
+const POOL_WRAPPER = join("vultr-pool", "vultr-pool");
+
+export interface VultrCredential {
+	/** Registered provider apiKey: a `!bash` pool command or the literal auth/env key. */
+	apiKey: string;
+	/** Concrete key for catalog requests; pool credentials re-run the pick script. */
+	catalogKey: () => string | undefined;
+}
+
+// Desktop hosts can resolve System32's WSL launcher before Git Bash.
+const gitBash = join(process.env.ProgramFiles ?? 'C:/Program Files', 'Git', 'bin', 'bash.exe');
+const poolShell = process.platform === 'win32' && existsSync(gitBash) ? gitBash.replace(/\\/g, '/') : 'bash';
+
+/** Use the same interpreter for catalog requests and Pi inference. */
+export function poolCommand(scriptPath: string): string {
+	return `!${poolShell === 'bash' ? 'bash' : `"${poolShell}"`} "${scriptPath.replace(/\\/g, "/")}"`;
+}
+
+function readPoolKey(scriptPath: string): string | undefined {
+	try {
+		// Bash on Windows rejects backslash paths when the wrapper resolves its own directory.
+		const result = spawnSync(poolShell, [scriptPath.replace(/\\/g, "/")], { encoding: "utf8", timeout: 10_000, windowsHide: true });
+		if (result.error || result.status !== 0) return undefined;
+		return result.stdout.trim() || undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Resolve the provider credential source and its catalog key lookup. */
+export async function resolveVultrCredential(agentDir: string): Promise<VultrCredential | undefined> {
+	const stored = await readStoredAuthKey(agentDir, "vultr");
+	if (stored) return { apiKey: stored, catalogKey: () => stored };
+	const scriptPath = join(agentDir, POOL_WRAPPER);
+	if (existsSync(scriptPath)) {
+		return { apiKey: poolCommand(scriptPath), catalogKey: () => readPoolKey(scriptPath) };
+	}
+	const envKey = process.env.VULTR_INFERENCE_API_KEY || undefined;
+	return envKey ? { apiKey: envKey, catalogKey: () => envKey } : undefined;
+}
 
 export type Modality = "text" | "image";
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -269,18 +315,17 @@ function withTimeout(signal?: AbortSignal): AbortSignal {
 	return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
-async function fetchModels(apiKey: string, signal?: AbortSignal): Promise<VultrModel[]> {
-	const response = await fetch(`${BASE_URL}/models`, {
-		headers: { Authorization: `Bearer ${apiKey}`, "User-Agent": USER_AGENT },
-		signal: withTimeout(signal),
-	});
+async function fetchModels(apiKey: string | undefined, signal?: AbortSignal): Promise<VultrModel[]> {
+	const headers: Record<string, string> = { "User-Agent": USER_AGENT };
+	if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+	const response = await fetch(`${BASE_URL}/models`, { headers, signal: withTimeout(signal) });
 	if (!response.ok) throw new CatalogHttpError(response.status);
 	const models = extractModels(await response.json()).filter(isChatModel);
 	if (models.length === 0) throw new Error("no chat models returned by Vultr");
 	return models;
 }
 
-async function fetchSnapshot(apiKey: string, signal?: AbortSignal): Promise<VultrSnapshot> {
+async function fetchSnapshot(apiKey: string | undefined, signal?: AbortSignal): Promise<VultrSnapshot> {
 	return { models: await fetchModels(apiKey, signal), fetchedAt: Date.now() };
 }
 
@@ -307,7 +352,7 @@ function warnOnce(message: string): void {
 
 function warnAuthFailure(error: unknown): void {
 	const reason = error instanceof Error ? error.message : String(error);
-	warnOnce(`[vultr-provider] Authentication failed (${reason}); update the vultr entry in auth.json or VULTR_INFERENCE_API_KEY. Vultr models will not be listed.`);
+	warnOnce(`[vultr-provider] Authentication failed (${reason}); update the vultr entry in auth.json, the vultr-pool keys, or VULTR_INFERENCE_API_KEY. Vultr models will not be listed.`);
 }
 
 function warnColdFailure(error: unknown): void {
@@ -319,7 +364,7 @@ function warnColdFailure(error: unknown): void {
 	warnOnce(`[vultr-provider] Model fetch failed (${reason}) and no cache is available; Vultr models will not be listed. Check VULTR_BASE_URL (${BASE_URL}) and network access.`);
 }
 
-function register(pi: ExtensionAPI, apiKey: string, snapshot: VultrSnapshot, path: string): void {
+function register(pi: ExtensionAPI, apiKey: string, catalogKey: () => string | undefined, snapshot: VultrSnapshot, path: string): void {
 	const models = toPiModels(snapshot.models);
 	if (models.length === 0) {
 		pi.unregisterProvider("vultr");
@@ -333,7 +378,7 @@ function register(pi: ExtensionAPI, apiKey: string, snapshot: VultrSnapshot, pat
 	pi.registerProvider("vultr", {
 		name: "Vultr",
 		baseUrl: BASE_URL,
-		// Same credential that fetched the catalog so discovery and chat stay consistent; auth.json works without a shell env var.
+		// A pool credential is a `!bash` command Pi resolves per request; literal auth/env keys pass through unchanged.
 		apiKey,
 		api: "openai-completions",
 		authHeader: true,
@@ -343,7 +388,7 @@ function register(pi: ExtensionAPI, apiKey: string, snapshot: VultrSnapshot, pat
 			// Offline/cache-only startup refresh keeps the models already registered by this extension.
 			if (context?.allowNetwork === false || context?.signal?.aborted) return current;
 			try {
-				const fresh = await fetchSnapshot(apiKey, context.signal);
+				const fresh = await fetchSnapshot(catalogKey(), context.signal);
 				await saveSnapshot(path, fresh);
 				current = toPiModels(fresh.models);
 				return current;
@@ -355,11 +400,11 @@ function register(pi: ExtensionAPI, apiKey: string, snapshot: VultrSnapshot, pat
 	});
 }
 
-async function refreshInBackground(pi: ExtensionAPI, apiKey: string, path: string, previous: VultrSnapshot): Promise<void> {
+async function refreshInBackground(pi: ExtensionAPI, apiKey: string, catalogKey: () => string | undefined, path: string, previous: VultrSnapshot): Promise<void> {
 	try {
-		const fresh = await fetchSnapshot(apiKey);
+		const fresh = await fetchSnapshot(catalogKey());
 		await saveSnapshot(path, fresh);
-		if (JSON.stringify(fresh.models) !== JSON.stringify(previous.models)) register(pi, apiKey, fresh, path);
+		if (JSON.stringify(fresh.models) !== JSON.stringify(previous.models)) register(pi, apiKey, catalogKey, fresh, path);
 	} catch (error) {
 		try {
 			if (isDisposedRuntimeError(error)) return;
@@ -377,10 +422,17 @@ async function refreshInBackground(pi: ExtensionAPI, apiKey: string, path: strin
 
 export async function vultrProvider(pi: ExtensionAPI, agentDir: string): Promise<{ refresh?: Promise<void> }> {
 	const path = join(agentDir, ".cache", "vultr-models.json");
-	const apiKey = await readAuthKey(agentDir, "vultr", "VULTR_INFERENCE_API_KEY");
-	if (!apiKey) {
+	const credential = await resolveVultrCredential(agentDir);
+	if (!credential) {
 		warnOnce(
-			"[vultr-provider] No API key found — set VULTR_INFERENCE_API_KEY or add a `vultr` entry to ~/.pi/agent/auth.json. Vultr models will not be listed.",
+			"[vultr-provider] No API key found — set VULTR_INFERENCE_API_KEY, add a `vultr` entry to ~/.pi/agent/auth.json, or add keys to ~/.pi/agent/vultr-pool/keys.txt. Vultr models will not be listed.",
+		);
+		return {};
+	}
+	const { apiKey, catalogKey } = credential;
+	if (!catalogKey()) {
+		warnOnce(
+			"[vultr-provider] The Vultr pool has no usable key — add one to ~/.pi/agent/vultr-pool/keys.txt. Vultr models will not be listed.",
 		);
 		return {};
 	}
@@ -389,9 +441,9 @@ export async function vultrProvider(pi: ExtensionAPI, agentDir: string): Promise
 	if (cached) {
 		if (Date.now() - cached.fetchedAt > CACHE_TTL_MS && Number.isFinite(CACHE_TTL_MS)) {
 			try {
-				const fresh = await fetchSnapshot(apiKey);
+				const fresh = await fetchSnapshot(catalogKey());
 				await saveSnapshot(path, fresh);
-				register(pi, apiKey, fresh, path);
+				register(pi, apiKey, catalogKey, fresh, path);
 				return {};
 			} catch (error) {
 				if (isCatalogAuthFailure(error)) {
@@ -399,19 +451,19 @@ export async function vultrProvider(pi: ExtensionAPI, agentDir: string): Promise
 					warnAuthFailure(error);
 					return {};
 				}
-				register(pi, apiKey, cached, path);
+				register(pi, apiKey, catalogKey, cached, path);
 				warnStaleCatalog("vultr-provider", error);
 				return {};
 			}
 		}
-		register(pi, apiKey, cached, path);
-		return { refresh: refreshInBackground(pi, apiKey, path, cached) };
+		register(pi, apiKey, catalogKey, cached, path);
+		return { refresh: refreshInBackground(pi, apiKey, catalogKey, path, cached) };
 	}
 
 	try {
-		const fresh = await fetchSnapshot(apiKey);
+		const fresh = await fetchSnapshot(catalogKey());
 		await saveSnapshot(path, fresh);
-		register(pi, apiKey, fresh, path);
+		register(pi, apiKey, catalogKey, fresh, path);
 	} catch (error) {
 		warnColdFailure(error);
 	}

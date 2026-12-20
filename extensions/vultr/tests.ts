@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
 	extractModels,
+	poolCommand,
 	isChatModel,
 	parseSnapshot,
 	thinkingLevelMap,
@@ -430,4 +431,53 @@ test("provider discovery, cache policy, refresh hook and failure handling", asyn
 		else process.env.VULTR_INFERENCE_API_KEY = originalKey;
 		await rm(dir, { recursive: true, force: true });
 	}
+});
+
+test("pool wrapper supplies the catalog key and registers the pick command", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "vultr-pool-test-"));
+	const poolDir = join(dir, "vultr-pool");
+	const script = join(poolDir, "vultr-pool");
+	const originalFetch = globalThis.fetch;
+	const originalWarn = console.warn;
+	const originalKey = process.env.VULTR_INFERENCE_API_KEY;
+	const warnings: string[] = [];
+	let registrations: any[] = [];
+	const authHeaders: string[] = [];
+	const pi = {
+		registerProvider: (name: string, config: unknown) => registrations.push({ name, config }),
+		unregisterProvider: (name: string) => { registrations = registrations.filter((r) => r.name !== name); },
+	};
+	console.warn = (message) => warnings.push(String(message));
+	delete process.env.VULTR_INFERENCE_API_KEY;
+	t.after(async () => {
+		globalThis.fetch = originalFetch;
+		console.warn = originalWarn;
+		if (originalKey === undefined) delete process.env.VULTR_INFERENCE_API_KEY;
+		else process.env.VULTR_INFERENCE_API_KEY = originalKey;
+		await rm(dir, { recursive: true, force: true });
+	});
+
+	await mkdir(poolDir, { recursive: true });
+	await writeFile(script, "#!/usr/bin/env bash\nprintf '%s\\n' 'pool-key-one'\n");
+	globalThis.fetch = mockFetch((init) => {
+		authHeaders.push(String((init?.headers as Record<string, string>).Authorization));
+		return new Response(JSON.stringify(feed));
+	}).fetchMock;
+
+	await vultrProvider(pi as unknown as Parameters<typeof vultrProvider>[0], dir);
+	assert.deepEqual(authHeaders, ["Bearer pool-key-one"]);
+	assert.equal(registrations.length, 1);
+	const config = registrations[0].config;
+	assert.equal(config.apiKey, poolCommand(script));
+	assert.match(config.apiKey, /^!(?:bash|"[A-Za-z]:\/[^"\n]+\/Git\/bin\/bash\.exe") "/);
+	assert.deepEqual(warnings, []);
+
+	await writeFile(script, "#!/usr/bin/env bash\nprintf '%s\\n' 'pool-key-two'\n");
+	const refreshed = await config.refreshModels({
+		allowNetwork: true,
+		signal: new AbortController().signal,
+		publish: async () => true,
+	});
+	assert.deepEqual(authHeaders, ["Bearer pool-key-one", "Bearer pool-key-two"]);
+	assert.deepEqual(refreshed.map((model: any) => model.id), expectedIds);
 });

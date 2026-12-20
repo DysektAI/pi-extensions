@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readAuthKey } from "./agent-dir.ts";
+import { readAuthKey, readStoredAuthKey } from "./agent-dir.ts";
 
 const ENV = "PI_EXTENSIONS_TEST_AUTH_KEY";
 
@@ -23,6 +23,8 @@ test("readAuthKey prefers the auth.json entry and falls back to the environment"
 
 	await writeFile(join(dir, "auth.json"), JSON.stringify({ demo: { type: "api_key", key: "object-key" } }));
 	assert.equal(await readAuthKey(dir, "demo", ENV), "object-key");
+	assert.equal(await readStoredAuthKey(dir, "demo"), "object-key");
+	assert.equal(await readStoredAuthKey(dir, "missing"), undefined);
 
 	await writeFile(join(dir, "auth.json"), JSON.stringify({ demo: { type: "oauth" } }));
 	assert.equal(await readAuthKey(dir, "demo", ENV), "from-env", "entry without a string key");
