@@ -150,6 +150,13 @@ test("approval-gated models need the privileged opt-in", () => {
 	}
 });
 
+test("priced new chat models are discovered without opt-in", () => {
+	const id = "new-chat";
+	const prices = indexPricing([{ id, input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }]);
+	assert.equal(toPiModel({ id, supported_parameters: chatParams }, prices)?.cost.output, 2);
+	assert.equal(toPiModel({ id }, prices), undefined);
+});
+
 test("unverified opt-in lists new chat models with honest zero cost", () => {
 	const tier = { id: "morph-dsv41flash-1017-fast", supported_parameters: chatParams };
 	assert.equal(toPiModel(tier), undefined);

@@ -276,14 +276,51 @@ function streamFreeModel(
 }
 
 export default function freemodelProvider(pi: ExtensionAPI): void {
-	pi.registerProvider("freemodel", {
+	const register = (models: FreeModelDefinition[]) => pi.registerProvider("freemodel", {
 		name: "FreeModel.dev1 (direct)",
 		baseUrl: OPENAI_BASE_URL,
 		apiKey: "$FREEMODEL_API_KEY",
 		api: "openai-completions",
 		authHeader: true,
 		headers: CLAUDE_CODE_HEADERS,
-		models: MODELS.map(withAnthropicThinkingMetadata),
+		models: models.map(withAnthropicThinkingMetadata),
 		streamSimple: streamFreeModel,
 	});
+	register(MODELS);
+	pi.on("session_start", async (_, ctx) => {
+		const key = process.env.FREEMODEL_API_KEY || await ctx.modelRegistry.getApiKeyForProvider("freemodel").catch(() => undefined);
+		if (!key) return;
+		const models = await discoverFreeModels(key);
+		register(models);
+	});
+}
+
+export async function discoverFreeModels(key: string, request = fetch) {
+	const models = new Map(MODELS.map(m => [m.id, m]));
+	await Promise.all(["gpt-", "claude-"].map(async prefix => {
+		const template = MODELS.find(m => m.id.startsWith(prefix))!;
+		const claude = prefix === "claude-";
+		const headers: Record<string, string> = claude
+			? { ...CLAUDE_CODE_HEADERS, "x-api-key": key } : { Authorization: `Bearer ${key}` };
+		try {
+			const response = await request(`${template.baseUrl}${claude ? "/v1" : ""}/models`, {
+				headers, redirect: "error", signal: AbortSignal.timeout(4000),
+			});
+			if (!response.ok) return;
+			const body = await response.json() as { data?: unknown };
+			if (!Array.isArray(body.data)) return;
+			const available = new Set<string>();
+			for (const row of body.data) {
+				const id = row?.id;
+				if (typeof id !== "string" || !id.startsWith(prefix)) continue;
+				if (!/^[a-z0-9][a-z0-9._-]{1,127}$/i.test(id) || /audio|image|realtime|transcribe|tts|embedding|moderation/i.test(id)) continue;
+				available.add(id);
+				if (!models.has(id)) models.set(id, { ...template, id, name: `${id} (FreeModel.dev1)` });
+			}
+			if (available.size) for (const id of models.keys()) {
+				if (id.startsWith(prefix) && !available.has(id)) models.delete(id);
+			}
+		} catch { /* Keep curated models when this surface is unavailable. */ }
+	}));
+	return [...models.values()];
 }

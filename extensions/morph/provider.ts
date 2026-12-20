@@ -502,14 +502,18 @@ export function toPiModel(
 	const feed = Object.hasOwn(pricing, id) ? pricing[id] : undefined;
 
 	if (!curated) {
-		if (!options.includeUnverified || !isChatCapable(model)) return undefined;
+		if (/abliterated/i.test(id) && !options.includePrivileged) return undefined;
+		if (!isChatCapable(model) || (!feed && !options.includeUnverified)) return undefined;
 		const label = model.name?.trim() || id;
 		const reasoning = feed?.reasoning ?? model.supported_parameters?.includes("reasoning") ?? false;
 		return {
-			...baseModel(id, `${label} (Morph, unverified)`, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }),
+			...baseModel(id, `${label} (Morph${feed ? "" : ", unverified"})`, {
+				input: feed?.input ?? 0, output: feed?.output ?? 0,
+				cacheRead: feed?.cacheRead ?? 0, cacheWrite: feed?.cacheWrite ?? 0,
+			}),
 			reasoning,
 			thinkingLevelMap: reasoning ? thinkingLevelMap(undefined) : undefined,
-			input: (["text"] as Modality[]),
+			input: feed?.inputTypes ?? (["text"] as Modality[]),
 			contextWindow: feed?.contextWindow ?? DEFAULT_CONTEXT,
 			maxTokens: Math.min(feed?.maxTokens ?? MAX_OUTPUT_CAP, MAX_OUTPUT_CAP),
 		};
