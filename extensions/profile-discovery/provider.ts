@@ -16,7 +16,7 @@ function tokens(value: unknown, fallback: number) {
 }
 
 // A native provider sits below models.json, so explicit models and routing win.
-export function discovery(id: string, profile: { baseUrl?: string; api?: string }, base?: Provider): Provider | undefined {
+export function discovery(id: string, profile: { baseUrl?: string; api?: string; modelOverrides?: Record<string, Partial<Model<Api>>> }, base?: Provider): Provider | undefined {
 	if (!profile?.baseUrl || !URL.canParse(profile.baseUrl)) return;
 	const url = new URL(profile.baseUrl);
 	if (url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.hash) return;
@@ -31,12 +31,22 @@ export function discovery(id: string, profile: { baseUrl?: string; api?: string 
 	const api = google ? 'google-generative-ai' : azure ? 'azure-openai-responses' : 'openai-completions';
 	if (profile.api !== api && !(azure && !profile.api)) return;
 	const baseUrl = url.origin + path;
+	// Some authenticated endpoints cannot be probed until Pi resolves the key.
+	// Complete metadata may bootstrap those routes, never augment a live result.
+	const fallback: Model<Api>[] = [];
+	if (google || dash || modal) for (const [modelId, m] of Object.entries(profile.modelOverrides ?? {})) {
+		if (!m.name || !m.cost || !m.contextWindow || !m.maxTokens || !m.input || typeof m.reasoning !== 'boolean') continue;
+		fallback.push({ id: modelId, provider: id, baseUrl, api, name: m.name, input: m.input,
+			reasoning: m.reasoning, cost: m.cost, contextWindow: m.contextWindow, maxTokens: m.maxTokens });
+	}
 	let live: Model<Api>[] = [];
+	let rejected = false;
+	const available = () => live.length || rejected ? live : fallback;
 	const transport = base ?? createProvider<Api>({ id, name: id, auth: {}, models: [], api: google ? googleGenerativeAIApi() : openAICompletionsApi() });
 	return {
 		...transport, baseUrl,
-		getModels: () => [...(base?.getModels() ?? []), ...live],
-		getAllModels: () => [...(base?.getAllModels?.() ?? base?.getModels() ?? []), ...live],
+		getModels: () => [...(base?.getModels() ?? []), ...available()],
+		getAllModels: () => [...(base?.getAllModels?.() ?? base?.getModels() ?? []), ...available()],
 		async refreshModels(ctx) {
 			const stored = ctx.stored as { models?: Model<Api>[] } | undefined;
 			if (!live.length && Array.isArray(stored?.models)) {
@@ -58,7 +68,7 @@ export function discovery(id: string, profile: { baseUrl?: string; api?: string 
 			for (let page = 0; page < 20; page++) {
 				const response = await fetch(endpoint, { headers, signal, redirect: 'error' });
 				if (response.status === 401 || response.status === 403) {
-					await ctx.publish({ persist: { models: [] }, update: () => { live = []; } });
+					await ctx.publish({ persist: { models: [] }, update: () => { rejected = true; live = []; } });
 					return;
 				}
 				if (!response.ok) return;
