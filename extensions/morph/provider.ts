@@ -173,6 +173,12 @@ const MODEL_META: Record<string, ModelMeta> = {
 		contextWindow: DEFAULT_CONTEXT,
 		inputTypes: ["text", "image"],
 	},
+	"morph-dsv41flash-1214": {
+		name: "DeepSeek V4.1 Flash 1214",
+		pricing: { input: 0.12, output: 0.8, cacheRead: 0.008 },
+		contextWindow: DEFAULT_CONTEXT,
+		inputTypes: ["text", "image"],
+	},
 	"morph-dsv41flash-1017": {
 		name: "DeepSeek V4.1 Flash 1017",
 		pricing: { input: 0.12, output: 0.8, cacheRead: 0.008 },
@@ -204,6 +210,13 @@ const MODEL_META: Record<string, ModelMeta> = {
 	// --- Approval-gated variants (HTTP 403 without organization approval) ---
 	"morph-dsv41flash-abliterated": {
 		name: "DeepSeek V4.1 Flash Abliterated",
+		pricing: { input: 0.3, output: 1.2, cacheRead: 0.03 },
+		contextWindow: DEFAULT_CONTEXT,
+		inputTypes: ["text", "image"],
+		privileged: true,
+	},
+	"morph-dsv41flash-1214-abliterated": {
+		name: "DeepSeek V4.1 Flash 1214 Abliterated",
 		pricing: { input: 0.3, output: 1.2, cacheRead: 0.03 },
 		contextWindow: DEFAULT_CONTEXT,
 		inputTypes: ["text", "image"],

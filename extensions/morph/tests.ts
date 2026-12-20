@@ -44,6 +44,7 @@ const feed = {
 	data: [
 		priceRow("morph-kimik31", "0.0000025", "0.000014", { cached: "0.00000029", images: true }),
 		priceRow("morph-glm53-744b", "0.00000168", "0.00000528", { cached: "0.000000312" }),
+		priceRow("morph-dsv41flash-1214", "0.00000012", "0.0000008", { cached: "0.000000008", images: true }),
 		priceRow("morph-dsv41flash-abliterated", "0.0000003", "0.0000012", { images: true }),
 		// Not chat models: no completion price (Reflex decisions) or audio output.
 		{ id: "reflex", is_ready: true, input_modalities: [{ type: "text", pricing: [{ type: "prompt", cost_usd: "0.000000042" }] }], output_modalities: [{ type: "decisions" }] },
@@ -68,7 +69,13 @@ test("catalog validation rejects malformed entries in live and cached shapes", (
 
 test("pricing feed normalizes per-Mtok costs, limits and modalities", () => {
 	const rows = extractPricing(feed);
-	assert.deepEqual(rows.map((row) => row.id), ["morph-dsv41flash-abliterated", "morph-glm53-744b", "morph-kimik31"]);
+	assert.deepEqual(rows.map((row) => row.id), ["morph-dsv41flash-1214", "morph-dsv41flash-abliterated", "morph-glm53-744b", "morph-kimik31"]);
+	const current = indexPricing(rows)["morph-dsv41flash-1214"];
+	assert.equal(current.input, 0.12);
+	assert.equal(current.output, 0.8);
+	assert.equal(current.cacheRead, 0.008);
+	assert.deepEqual(current.inputTypes, ["text", "image"]);
+	assert.equal(current.reasoning, true);
 	const kimi = indexPricing(rows)["morph-kimik31"];
 	assert.equal(kimi.input, 2.5);
 	assert.equal(kimi.output, 14);
@@ -86,10 +93,10 @@ test("pricing feed normalizes per-Mtok costs, limits and modalities", () => {
 });
 
 test("only curated chat models register by default", () => {
-	for (const id of ["unknown-paid", "toString", "__proto__", "auto", "morph-v3-fast", "morph-v3-large", "morph-compactor", "morph-warp-grep-v2.1", "kimi-latest", "deepseek-flash-latest", "morph-dsv41flash-1017-fast"]) {
+	for (const id of ["unknown-paid", "toString", "__proto__", "auto", "morph-v3-fast", "morph-v3-large", "morph-compactor", "morph-warp-grep-v2.1", "kimi-latest", "deepseek-flash-latest", "morph-dsv41flash-1017-fast", "morph-dsv41flash-1214-fast"]) {
 		assert.equal(toPiModel({ id }), undefined, `${id} must not be listed`);
 	}
-	for (const id of ["morph-kimik3", "morph-kimik3-fast", "morph-kimik31", "morph-ergo", "morph-qwen4-35b-a3b", "morph-dsv41flash-1017"]) {
+	for (const id of ["morph-kimik3", "morph-kimik3-fast", "morph-kimik31", "morph-ergo", "morph-qwen4-35b-a3b", "morph-dsv41flash", "morph-dsv41flash-1214", "morph-dsv41flash-1017"]) {
 		const model = toPiModel({ id });
 		assert.ok(model, `${id} must be listed`);
 		assert.ok(model.cost.input > 0);
@@ -99,6 +106,12 @@ test("only curated chat models register by default", () => {
 	const kimi = toPiModel({ id: "morph-kimik3" });
 	assert.deepEqual(kimi?.input, ["text", "image"]);
 	assert.deepEqual(kimi?.input.map(String), ["text", "image"]);
+	const current = toPiModel({ id: "morph-dsv41flash-1214" }, pricing);
+	assert.equal(current?.name, "DeepSeek V4.1 Flash 1214 (Morph)");
+	assert.equal(current?.cost.input, 0.12);
+	assert.equal(current?.cost.cacheRead, 0.008);
+	assert.deepEqual(current?.input, ["text", "image"]);
+	assert.equal(current?.reasoning, true);
 });
 
 test("pricing feed overrides the curated price snapshot", () => {
@@ -128,11 +141,13 @@ test("thinkingLevelMap hides the effort values each model rejects", () => {
 });
 
 test("approval-gated models need the privileged opt-in", () => {
-	assert.equal(toPiModel({ id: "morph-dsv41flash-abliterated" }), undefined);
-	const gated = toPiModel({ id: "morph-dsv41flash-abliterated" }, pricing, withPrivileged);
-	assert.ok(gated);
-	assert.equal(gated.cost.input, 0.3);
-	assert.deepEqual(gated.input, ["text", "image"]);
+	for (const id of ["morph-dsv41flash-abliterated", "morph-dsv41flash-1214-abliterated"]) {
+		assert.equal(toPiModel({ id }), undefined);
+		const gated = toPiModel({ id }, pricing, withPrivileged);
+		assert.ok(gated);
+		assert.equal(gated.cost.input, 0.3);
+		assert.deepEqual(gated.input, ["text", "image"]);
+	}
 });
 
 test("unverified opt-in lists new chat models with honest zero cost", () => {
@@ -154,7 +169,7 @@ test("unverified opt-in lists new chat models with honest zero cost", () => {
 test("snapshot parsing accepts the current shape and the legacy bare array", () => {
 	const current = parseSnapshot({ models: [known], pricing: extractPricing(feed) });
 	assert.deepEqual(current?.models, [known]);
-	assert.equal(current?.pricing.length, 3);
+	assert.equal(current?.pricing.length, 4);
 	const legacy = parseSnapshot([known]);
 	assert.deepEqual(legacy, { models: [known], pricing: [] });
 	assert.equal(parseSnapshot({ models: "bad" }), undefined);
@@ -234,7 +249,7 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 		await t.test("cache holds both the catalog and normalized pricing", async () => {
 			const snapshot = JSON.parse(await readFile(cache, "utf8"));
 			assert.equal(snapshot.models.length, 6);
-			assert.deepEqual(snapshot.pricing.map((row: any) => row.id), ["morph-dsv41flash-abliterated", "morph-glm53-744b", "morph-kimik31"]);
+			assert.deepEqual(snapshot.pricing.map((row: any) => row.id), ["morph-dsv41flash-1214", "morph-dsv41flash-abliterated", "morph-glm53-744b", "morph-kimik31"]);
 			if (process.platform !== "win32") {
 				assert.equal((await stat(cache)).mode & 0o777, 0o600);
 				assert.equal((await stat(join(dir, ".cache"))).mode & 0o777, 0o700);
@@ -267,7 +282,7 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 			await run();
 			const snapshot = JSON.parse(await readFile(cache, "utf8"));
 			assert.deepEqual(snapshot.models, [known]);
-			assert.deepEqual(snapshot.pricing.map((row: any) => row.id), ["morph-dsv41flash-abliterated", "morph-glm53-744b", "morph-kimik31"]);
+			assert.deepEqual(snapshot.pricing.map((row: any) => row.id), ["morph-dsv41flash-1214", "morph-dsv41flash-abliterated", "morph-glm53-744b", "morph-kimik31"]);
 			if (process.platform !== "win32") assert.equal((await stat(cache)).mode & 0o777, 0o600);
 			assert.match(warnings.at(-1)!, /Catalog has no verified chat models/);
 		});
