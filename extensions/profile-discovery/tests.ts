@@ -37,7 +37,8 @@ for (const [id, baseUrl, api] of [
 				assert.equal(headers.get('api-key'), 'fixture');
 				assert.equal(url.pathname, '/openai/deployments');
 			} else assert.equal(headers.get('Authorization'), 'Bearer fixture');
-			return Response.json({ data: [{ id: 'fixture', model: 'underlying', status: 'succeeded', kind: 'chat', supported_endpoint_types: ['openai'], architecture: { output_modalities: ['text'] } }, { id: 'embedding' }] });
+			return Response.json({ data: [{ id: 'fixture', model: 'underlying', status: 'succeeded', kind: 'chat', supported_endpoint_types: ['openai'], architecture: { output_modalities: ['text'] } }, { id: 'embedding' },
+				...(id === 'nodecode' ? [{ id: 'nodecode-decide-v1', kind: 'chat' }] : [])] });
 		});
 		await provider.refreshModels!({ ...ctx, allowNetwork: false });
 		assert.equal(calls, 0);

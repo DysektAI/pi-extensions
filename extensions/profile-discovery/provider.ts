@@ -80,7 +80,7 @@ export function discovery(id: string, profile: { baseUrl?: string; api?: string;
 					const model = google && typeof row?.name === 'string' ? row.name.replace(/^models\//, '') : row?.id;
 					if (typeof model !== 'string' || !/^[\w][\w.:/-]{0,199}$/.test(model) || model.includes('..') || existing.has(model)) continue;
 					if (/embed|rerank|tts|transcrib|moderation|image-gen|native-audio/i.test(model)) continue;
-					if (id === 'nodecode' && row.kind !== 'chat') continue;
+					if (id === 'nodecode' && (row.kind !== 'chat' || /classifier/i.test(row.name ?? '') || /^nodecode-decide-/.test(model))) continue;
 					if (id === 'zenllm' && !row.architecture?.output_modalities?.includes('text')) continue;
 					if (id === 'orcarouter' && !row.supported_endpoint_types?.includes('openai')) continue;
 					if (azure && (typeof row.model !== 'string' || row.status !== 'succeeded')) continue;
