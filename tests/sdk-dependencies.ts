@@ -18,6 +18,15 @@ test("SDK keeps reviewed Undici in the lock and installed graph", () => {
   assert.equal(sdkRequire("undici/package.json").version, "8.12.4");
 });
 
+test("Pi coding agent resolves the patched semver in the lock and installed graph", () => {
+  const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
+  const resolutions = Object.entries(lock.packages as Record<string, { version?: string }>).filter(([name]) => name === "node_modules/semver" || name.endsWith("/node_modules/semver"));
+  assert.ok(resolutions.length > 0, "The SDK must resolve patched semver");
+  for (const [, entry] of resolutions) assert.equal(entry.version, "7.8.6");
+  const sdkRequire = createRequire(new URL("../node_modules/@earendil-works/pi-coding-agent/package.json", import.meta.url));
+  assert.equal(sdkRequire("semver/package.json").version, "7.8.6");
+});
+
 test("Pi SDK dependencies and transitive packages use the same reviewed release", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   const sdk = Object.entries(manifest.devDependencies).filter(([name]) => name.startsWith("@earendil-works/pi-"));
