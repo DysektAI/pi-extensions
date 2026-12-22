@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { azureProvider } from '@earendil-works/pi-ai/providers/azure';
+import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
 import { discovery } from './profile-discovery/provider.ts';
 
 export default async function (pi: ExtensionAPI) {
@@ -11,7 +11,7 @@ export default async function (pi: ExtensionAPI) {
 	} catch { return; }
 	const ids: string[] = [];
 	await Promise.all(Object.keys(profiles ?? {}).map(async id => {
-		const provider = discovery(id, profiles[id], id === 'azure' ? azureProvider() : undefined);
+		const provider = discovery(id, profiles[id], id === 'azure' ? builtinProviders().find(provider => provider.id === 'azure') : undefined);
 		if (!provider) return;
 		if (['nodecode', 'zenllm', 'orcarouter'].includes(id)) {
 			// CLI catalog probes may not start a session. These feeds are public.
