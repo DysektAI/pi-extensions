@@ -34,6 +34,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import tokenrouterProvider from "../tokenrouter-provider.ts";
+import { poolCommand } from "../_shared/pool-credential.ts";
 
 import {
 	DEFAULT_CONTEXT_WINDOW,
@@ -592,5 +593,127 @@ describe("tokenrouter provider refresh", () => {
 			});
 		});
 	}
+});
+
+describe("TokenRouter pool credentials", () => {
+	const poolModel = { id: "deepseek/deepseek-v4.1-flash", supported_endpoint_types: ["openai"] };
+
+	it("reads catalog keys from the pool wrapper, registers its pick command, and re-runs it on refresh", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "tokenrouter-pool-test-"));
+		const poolDir = join(dir, "tokenrouter-pool");
+		const script = join(poolDir, "tokenrouter-pool");
+		const env = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR, TOKENROUTER_API_KEY: process.env.TOKENROUTER_API_KEY };
+		const originalFetch = globalThis.fetch;
+		const originalWarn = console.warn;
+		const warnings: string[] = [];
+		let registrations: Array<{ name: string; config: any }> = [];
+		const authHeaders: string[] = [];
+		const pi = {
+			registerProvider: (name: string, config: unknown) => registrations.push({ name, config }),
+			unregisterProvider: (name: string) => { registrations = registrations.filter((entry) => entry.name !== name); },
+		};
+		Object.assign(process.env, { HOME: dir, PI_CODING_AGENT_DIR: dir });
+		delete process.env.TOKENROUTER_API_KEY;
+		console.warn = (message) => warnings.push(String(message));
+		try {
+			await mkdir(poolDir, { recursive: true });
+			await writeFile(script, "#!/usr/bin/env bash\nprintf '%s\\n' 'pool-key-one'\n");
+			globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+				authHeaders.push(new Headers(init?.headers).get("authorization") ?? "");
+				return new Response(JSON.stringify({ data: [poolModel] }), { status: 200 });
+			}) as typeof fetch;
+
+			await tokenrouterProvider(pi as any);
+			assert.deepEqual(authHeaders, ["Bearer pool-key-one"]);
+			assert.equal(registrations.length, 1);
+			const config = registrations[0]!.config;
+			assert.equal(config.apiKey, poolCommand(script));
+			assert.match(config.apiKey, /^!(?:bash|"[A-Za-z]:\/[^"\n]+\/Git\/bin\/bash\.exe") "/);
+			assert.deepEqual(config.models.map((entry: any) => entry.id), [poolModel.id]);
+			assert.deepEqual(warnings, []);
+
+			await writeFile(script, "#!/usr/bin/env bash\nprintf '%s\\n' 'pool-key-two'\n");
+			const second = await tokenrouterProvider(pi as any);
+			await second.refresh;
+			assert.deepEqual(authHeaders, ["Bearer pool-key-one", "Bearer pool-key-two"]);
+			assert.deepEqual(registrations.at(-1)!.config.models.map((entry: any) => entry.id), [poolModel.id]);
+			assert.deepEqual(warnings, []);
+		} finally {
+			globalThis.fetch = originalFetch;
+			console.warn = originalWarn;
+			for (const [key, value] of Object.entries(env)) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("skips discovery and warns when the pool wrapper produces no usable key", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "tokenrouter-pool-empty-test-"));
+		const poolDir = join(dir, "tokenrouter-pool");
+		const script = join(poolDir, "tokenrouter-pool");
+		const env = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR, TOKENROUTER_API_KEY: process.env.TOKENROUTER_API_KEY };
+		const originalFetch = globalThis.fetch;
+		const originalWarn = console.warn;
+		const warnings: string[] = [];
+		const registered: string[] = [];
+		const pi = { registerProvider: (name: string) => registered.push(name), unregisterProvider: () => {} };
+		let calls = 0;
+		Object.assign(process.env, { HOME: dir, PI_CODING_AGENT_DIR: dir });
+		delete process.env.TOKENROUTER_API_KEY;
+		console.warn = (message) => warnings.push(String(message));
+		try {
+			await mkdir(poolDir, { recursive: true });
+			await writeFile(script, "#!/usr/bin/env bash\nexit 1\n");
+			globalThis.fetch = (async () => { calls++; return new Response(JSON.stringify({ data: [poolModel] })); }) as typeof fetch;
+			await tokenrouterProvider(pi as any);
+			assert.equal(calls, 0);
+			assert.deepEqual(registered, []);
+			assert.match(warnings.at(-1) ?? "", /pool has no usable key/);
+		} finally {
+			globalThis.fetch = originalFetch;
+			console.warn = originalWarn;
+			for (const [key, value] of Object.entries(env)) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("prefers stored auth over the pool wrapper and environment", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "tokenrouter-pool-auth-test-"));
+		const poolDir = join(dir, "tokenrouter-pool");
+		const script = join(poolDir, "tokenrouter-pool");
+		const env = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR, TOKENROUTER_API_KEY: process.env.TOKENROUTER_API_KEY };
+		const originalFetch = globalThis.fetch;
+		const originalWarn = console.warn;
+		let seenAuth = "";
+		const registered: string[] = [];
+		const pi = { registerProvider: (name: string) => registered.push(name), unregisterProvider: () => {} };
+		Object.assign(process.env, { HOME: dir, PI_CODING_AGENT_DIR: dir, TOKENROUTER_API_KEY: "env-key" });
+		console.warn = () => {};
+		try {
+			await mkdir(poolDir, { recursive: true });
+			await writeFile(script, "#!/usr/bin/env bash\nprintf '%s\\n' 'pool-key'\n");
+			await writeFile(join(dir, "auth.json"), JSON.stringify({ tokenrouter: { type: "api_key", key: "stored-key" } }));
+			globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+				seenAuth = new Headers(init?.headers).get("authorization") ?? "";
+				return new Response(JSON.stringify({ data: [poolModel] }), { status: 200 });
+			}) as typeof fetch;
+			await tokenrouterProvider(pi as any);
+			assert.deepEqual(registered, ["tokenrouter"]);
+			assert.equal(seenAuth, "Bearer stored-key");
+		} finally {
+			globalThis.fetch = originalFetch;
+			console.warn = originalWarn;
+			for (const [key, value] of Object.entries(env)) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
 });
 
