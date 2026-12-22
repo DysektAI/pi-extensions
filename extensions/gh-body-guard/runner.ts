@@ -1,19 +1,28 @@
 import { spawn } from "node:child_process";
 
-/** Exit code and stderr, or undefined when the process never ran or was killed. */
+/** Exit code and stderr, or undefined when the process never ran or did not finish in time. */
 function run(
 	command: readonly [string, ...string[]], args: string[], input: string, timeoutMs: number,
 ): Promise<{ code: number; stderr: string } | undefined> {
 	return new Promise((resolve) => {
 		const [file, ...prefix] = command;
-		const child = spawn(file, [...prefix, ...args], {
-			stdio: ["pipe", "ignore", "pipe"], timeout: timeoutMs, killSignal: "SIGKILL", windowsHide: true,
-		});
+		const child = spawn(file, [...prefix, ...args], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
 		let stderr = "";
+		const settle = (code: number | null) => {
+			clearTimeout(timer);
+			resolve(code === null ? undefined : { code, stderr });
+		};
+		// Not spawn's `timeout`: on Windows, killing the py launcher leaves the real
+		// interpreter holding stderr, so "close" would wait for it.
+		const timer = setTimeout(() => {
+			child.kill("SIGKILL");
+			child.stderr.destroy();
+			settle(child.exitCode);
+		}, timeoutMs);
 		child.stderr.setEncoding("utf8");
 		child.stderr.on("data", (chunk: string) => { stderr += chunk; });
-		child.on("error", () => resolve(undefined));
-		child.on("close", (code) => resolve(code === null ? undefined : { code, stderr }));
+		child.on("error", () => settle(null));
+		child.on("close", settle);
 		// An interpreter that exits without reading stdin must not crash Pi with EPIPE.
 		child.stdin.on("error", () => {});
 		child.stdin.end(input);

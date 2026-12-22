@@ -8,7 +8,7 @@
  *   3. ~/ai-agent-kit
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -39,16 +39,29 @@ function repoFromInstallHistory(): string | undefined {
 	return undefined;
 }
 
-/** Path of `<repo>/shared/scripts/<name>` in the first checkout that has it. */
+/** Opens the file, because Python exits 2 (the guard's "block") on a script it cannot read. */
+function isReadable(path: string): boolean {
+	try {
+		closeSync(openSync(path, "r"));
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Path of `<repo>/shared/scripts/<name>` in the first checkout where it is readable. */
 export function resolveKitScript(name: string): string | undefined {
+	// Lazy, so the history file is only read when the override does not resolve.
 	const candidates = [
-		process.env.AI_AGENT_KIT_REPO,
-		repoFromInstallHistory(),
-		join(homedir(), "ai-agent-kit"),
-	].filter((p): p is string => Boolean(p));
-	for (const repo of candidates) {
+		() => process.env.AI_AGENT_KIT_REPO,
+		repoFromInstallHistory,
+		() => join(homedir(), "ai-agent-kit"),
+	];
+	for (const candidate of candidates) {
+		const repo = candidate();
+		if (!repo) continue;
 		const script = join(repo, "shared", "scripts", name);
-		if (existsSync(script)) return script;
+		if (isReadable(script)) return script;
 	}
 	return undefined;
 }
