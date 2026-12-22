@@ -7,65 +7,15 @@
  * its status is unknown — then surfaces any output as a Pi notification. The
  * notice is UI-only; nothing is injected into the model context.
  *
- * kit_status.py repo discovery, in order:
- *   1. $AI_AGENT_KIT_REPO
- *   2. the `repo` field of the newest install-history.jsonl entry (the state
- *      dir every kit sync appends to)
- *   3. ~/ai-agent-kit
+ * Repo discovery lives in _shared/kit-repo.ts.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { PYTHON_CANDIDATES, resolveKitScript } from "./_shared/kit-repo.ts";
 import { runKitStatusScript } from "./kit-status/runner.ts";
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
-
-function kitStateDir(): string {
-	const override = process.env.AI_AGENT_KIT_STATE_DIR;
-	if (override) return override;
-	if (process.platform === "win32") {
-		return join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "ai-agent-kit");
-	}
-	return join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "ai-agent-kit");
-}
-
-/** Newest recorded `repo` from install-history.jsonl, if any. */
-function repoFromInstallHistory(): string | undefined {
-	try {
-		const text = readFileSync(join(kitStateDir(), "install-history.jsonl"), "utf8");
-		for (const line of text.trim().split("\n").reverse()) {
-			try {
-				const record = JSON.parse(line) as { repo?: unknown };
-				if (typeof record.repo === "string" && record.repo) return record.repo;
-			} catch {
-				// skip malformed lines
-			}
-		}
-	} catch {
-		// no history yet
-	}
-	return undefined;
-}
-
-function resolveKitStatusScript(): string | undefined {
-	const candidates = [
-		process.env.AI_AGENT_KIT_REPO,
-		repoFromInstallHistory(),
-		join(homedir(), "ai-agent-kit"),
-	].filter((p): p is string => Boolean(p));
-	for (const repo of candidates) {
-		const script = join(repo, "shared", "scripts", "kit_status.py");
-		if (existsSync(script)) return script;
-	}
-	return undefined;
-}
-
-/** Interpreters to try in order; the py launcher skips the Windows Store `python` stub. */
-const PYTHON_CANDIDATES: ReadonlyArray<readonly [string, ...string[]]> =
-	process.platform === "win32" ? [["py", "-3"], ["python"]] : [["python3"], ["python"]];
 
 async function runKitStatus(): Promise<string> {
-	const script = resolveKitStatusScript();
+	const script = resolveKitScript("kit_status.py");
 	if (!script) return "";
 	return runKitStatusScript(script, PYTHON_CANDIDATES);
 }
