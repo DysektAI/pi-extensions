@@ -102,7 +102,7 @@ TypeScript syntax (no enums, namespaces, or parameter properties);
 `erasableSyntaxOnly` in `tsconfig.json` enforces this. Prefer importing
 dependency-free modules (e.g. `pure.ts`) over `@earendil-works/*`.
 CI (`.github/workflows/ci.yml`) runs `npm run verify` on every push to `main`
-and every PR, on Ubuntu, Windows, and macOS across Node 22 and 24.
+and every PR, on Ubuntu and Windows across Node 22 and 24.
 
 ## Secrets
 
