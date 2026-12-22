@@ -93,7 +93,9 @@ development dependency graph — do not downgrade the SDK with
 
 Test files live next to the code they cover as `extensions/<name>/tests.ts`
 (shared helpers use `extensions/_shared/<name>.tests.ts`); the `test` script
-picks both up by glob. Repository-level tests in `tests/` are listed
+picks both up by glob. The print/JSON exit regression runs the actual pinned Pi CLI
+with the full package, an isolated agent directory and an in-memory provider (no
+credentials or inference requests). Repository-level tests in `tests/` are listed
 explicitly, so add new ones to the `test` script. Tests run without a
 transpiler, so use `.ts` extensions on relative imports and only erasable
 TypeScript syntax (no enums, namespaces, or parameter properties);

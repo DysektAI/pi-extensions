@@ -22,7 +22,7 @@
     "node": "^22.19.0 || >=23.8.0"
   },
   "scripts": {
-    "test": "node --test \"extensions/**/tests.ts\" \"extensions/_shared/*.tests.ts\" tests/composer-suggestions.ts tests/node-version.tests.ts tests/sdk-dependencies.ts tests/settings-safety.ts tests/standalone-package-boundaries.ts tests/web-search.ts",
+    "test": "node --test \"extensions/**/tests.ts\" \"extensions/_shared/*.tests.ts\" tests/composer-suggestions.ts tests/node-version.tests.ts tests/sdk-dependencies.ts tests/settings-safety.ts tests/standalone-package-boundaries.ts tests/web-search.ts tests/print-mode-exit.ts tests/session-recap-lifecycle.ts",
     "verify": "npm run typecheck && npm test",
     "test:upstream": "node --test tests/upstream-compatibility.ts",
     "typecheck": "tsc --pretty false"
