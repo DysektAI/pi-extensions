@@ -36,12 +36,14 @@ import {
  * - Curated chat models present in the catalog. Privileged (approval-gated)
  *   models are skipped unless MORPH_INCLUDE_PRIVILEGED=1, because an unapproved
  *   key gets HTTP 403 on every request.
- * - Catalog IDs with no curation entry are skipped — including provider aliases
- *   (`kimi-latest`, `deepseek-flash-latest`, `deepseek/deepseek-v4-flash*`) that
+ * - Uncurated IDs need both explicit list pricing and tool-call support. This
+ *   skips unpriced provider aliases (`kimi-latest`, `deepseek-flash-latest`,
+ *   `deepseek/deepseek-v4-flash*`) that
  *   silently re-point at a new model and would break cost accounting, and
  *   unpriced latency tiers (`morph-dsv41flash-1017-fast`, `-1017-ultrafast`)
  *   whose per-token rate is unpublished. Set MORPH_INCLUDE_UNVERIFIED=1 to list
- *   them anyway; they register with cost 0 and an "(unverified)" name suffix.
+ *   them anyway; Pi requires numeric costs, so unavailable prices are represented
+ *   by zero placeholders and an explicit "unverified pricing" name suffix.
  *   Only IDs whose catalog entry advertises tool calling are eligible, which
  *   keeps Fast Apply / Compact / WarpGrep / Transcribe / `auto` out of `/model`.
  *
@@ -52,8 +54,9 @@ import {
  *
  * Resilience:
  * - The last-known snapshot cached on disk registers immediately and a
- *   background fetch replaces it; only a cold cache waits for the network. A
- *   rejected key withdraws the provider.
+ *   background fetch replaces it; a pricing-only failure retains cached rates
+ *   (estimates), while authenticated discovery still refreshes. Only a cold
+ *   cache waits for the network. A rejected key withdraws the provider.
  * - If neither the fetch nor the cache yields a catalog, a curated fallback
  *   list is registered so the provider stays usable.
  *
@@ -318,23 +321,40 @@ function asNumber(value: unknown): number | undefined {
 	return undefined;
 }
 
+/** Prices are finite non-negative amounts; limits are positive integer token counts. */
+function amount(value: unknown): number | undefined {
+	if (typeof value === "string" && !/^(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) return undefined;
+	const parsed = asNumber(value);
+	return parsed !== undefined && parsed >= 0 ? parsed : undefined;
+}
+
+function tokenCount(value: unknown): number | undefined {
+	const parsed = asNumber(value);
+	return parsed !== undefined && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
 /** USD per token → USD per Mtok, rounded to 6 decimals so comparisons stay stable. */
 function perMillion(costUsd: number): number {
 	return Math.round(costUsd * 1e6 * 1e6) / 1e6;
 }
 
+/** Reject malformed or conflicting rates instead of silently picking a tier. */
 function pricingFor(modalities: ModalityEntry[], type: "prompt" | "completion" | "cached_prompt" | "cache_write"): number | undefined {
+	let price: number | undefined;
 	for (const modality of modalities) {
-		if (!Array.isArray(modality.pricing)) continue;
+		if (modality.type !== "text" || !Array.isArray(modality.pricing)) continue;
 		for (const entry of modality.pricing) {
 			if (!entry || typeof entry !== "object") continue;
-			const { type: kind, cost_usd } = entry as { type?: unknown; cost_usd?: unknown };
+			const { type: kind, cost_usd, unit } = entry as { type?: unknown; cost_usd?: unknown; unit?: unknown };
 			if (kind !== type) continue;
-			const cost = asNumber(cost_usd);
-			if (cost !== undefined) return perMillion(cost);
+			const cost = amount(cost_usd);
+			if (unit !== "token" || cost === undefined) return undefined;
+			const rate = perMillion(cost);
+			if (!Number.isFinite(rate) || (cost > 0 && rate === 0) || (price !== undefined && price !== rate)) return undefined;
+			price = rate;
 		}
 	}
-	return undefined;
+	return price;
 }
 
 function limitFor(modalities: ModalityEntry[], field: "supported_inputs" | "max_length"): number | undefined {
@@ -345,7 +365,8 @@ function limitFor(modalities: ModalityEntry[], field: "supported_inputs" | "max_
 		const raw = field === "supported_inputs"
 			? (source as { max_context_length?: unknown }).max_context_length
 			: source;
-		const value = raw && typeof raw === "object" ? asNumber((raw as { value?: unknown }).value) : asNumber(raw);
+		const value = raw && typeof raw === "object" && (raw as { unit?: unknown }).unit === "token"
+			? tokenCount((raw as { value?: unknown }).value) : undefined;
 		if (value !== undefined && (best === undefined || value > best)) best = value;
 	}
 	return best;
@@ -368,9 +389,11 @@ function normalizePricingRow(entry: unknown): PricingRow | undefined {
 	if (!entry || typeof entry !== "object") return undefined;
 	const record = entry as Record<string, unknown>;
 	if (typeof record.id !== "string" || record.id.trim() === "") return undefined;
-	const cachedInput = asNumber(record.input);
-	const cachedOutput = asNumber(record.output);
-	if (cachedInput === undefined || cachedOutput === undefined) return undefined;
+	const cachedInput = amount(record.input);
+	const cachedOutput = amount(record.output);
+	const cacheRead = amount(record.cacheRead);
+	const cacheWrite = amount(record.cacheWrite);
+	if (cachedInput === undefined || cachedOutput === undefined || cacheRead === undefined || cacheWrite === undefined) return undefined;
 	const inputTypes: Modality[] = [];
 	if (Array.isArray(record.inputTypes)) {
 		for (const type of record.inputTypes) {
@@ -378,36 +401,43 @@ function normalizePricingRow(entry: unknown): PricingRow | undefined {
 		}
 	}
 	if (!inputTypes.includes("text")) inputTypes.unshift("text");
-	const contextWindow = asNumber(record.contextWindow);
-	const maxTokens = asNumber(record.maxTokens);
+	const contextWindow = tokenCount(record.contextWindow);
+	const maxTokens = tokenCount(record.maxTokens);
 	return {
 		id: record.id.trim(),
 		input: cachedInput,
 		output: cachedOutput,
-		cacheRead: asNumber(record.cacheRead) ?? 0,
-		cacheWrite: asNumber(record.cacheWrite) ?? 0,
+		cacheRead,
+		cacheWrite,
 		...(contextWindow === undefined ? {} : { contextWindow }),
 		...(maxTokens === undefined ? {} : { maxTokens }),
 		inputTypes,
-		...(record.reasoning === true ? { reasoning: true } : {}),
+		...(typeof record.reasoning === "boolean" ? { reasoning: record.reasoning } : {}),
 	};
 }
 
 /**
- * Normalize the public pricing feed into rows. Rows without both a prompt and a
- * completion price are not metered chat models (Reflex, Transcribe) and are
- * dropped. Rows that are already normalized (a cache round-trip) pass through.
+ * Normalize the public pricing feed into rows. Require prompt, completion,
+ * cached-input and cache-write rates; incomplete rows are not safe estimates.
+ * Normalized rows are accepted only from the local cache, never from the feed.
  */
-export function extractPricing(payload: unknown): PricingRow[] {
+export function extractPricing(payload: unknown, cached = false): PricingRow[] {
 	const entries = Array.isArray(payload) ? payload
 		: payload && typeof payload === "object" && "data" in payload && Array.isArray(payload.data)
 			? payload.data : undefined;
 	if (!entries) return [];
 	const rows: PricingRow[] = [];
+	const counts = new Map<string, number>();
 	for (const entry of entries) {
-		const normalized = normalizePricingRow(entry);
-		if (normalized) {
-			rows.push(normalized);
+		if (entry && typeof entry === "object" && typeof entry.id === "string") {
+			const id = entry.id.trim();
+			counts.set(id, (counts.get(id) ?? 0) + 1);
+		}
+	}
+	for (const entry of entries) {
+		if (cached) {
+			const normalized = normalizePricingRow(entry);
+			if (normalized) rows.push(normalized);
 			continue;
 		}
 		if (!entry || typeof entry !== "object") continue;
@@ -418,7 +448,9 @@ export function extractPricing(payload: unknown): PricingRow[] {
 		const outputs = asModalities(record.output_modalities);
 		const input = pricingFor(inputs, "prompt");
 		const output = pricingFor(outputs, "completion");
-		if (input === undefined || output === undefined) continue;
+		const cacheRead = pricingFor(inputs, "cached_prompt");
+		const cacheWrite = pricingFor(inputs, "cache_write");
+		if (input === undefined || output === undefined || cacheRead === undefined || cacheWrite === undefined) continue;
 		const inputTypes: Modality[] = [];
 		for (const modality of inputs) {
 			if (modality.type === "text" || modality.type === "image") {
@@ -432,19 +464,19 @@ export function extractPricing(payload: unknown): PricingRow[] {
 			id: record.id.trim(),
 			input,
 			output,
-			cacheRead: pricingFor(inputs, "cached_prompt") ?? 0,
-			cacheWrite: pricingFor(inputs, "cache_write") ?? 0,
+			cacheRead,
+			cacheWrite,
 			...(contextWindow === undefined ? {} : { contextWindow }),
 			...(maxTokens === undefined ? {} : { maxTokens }),
 			inputTypes,
 			reasoning: supportsReasoning(outputs),
 		});
 	}
-	return rows.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+	return rows.filter((row) => counts.get(row.id) === 1).sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
 }
 
 export function indexPricing(rows: PricingRow[]): PricingIndex {
-	const index: Record<string, PriceInfo> = {};
+	const index: Record<string, PriceInfo> = Object.create(null);
 	for (const { id, ...rest } of rows) {
 		if (!Object.hasOwn(index, id)) index[id] = rest;
 	}
@@ -507,7 +539,7 @@ export function toPiModel(
 		const label = model.name?.trim() || id;
 		const reasoning = feed?.reasoning ?? model.supported_parameters?.includes("reasoning") ?? false;
 		return {
-			...baseModel(id, `${label} (Morph${feed ? "" : ", unverified"})`, {
+			...baseModel(id, `${label} (Morph${feed ? "" : ", unverified pricing; cost excluded from totals"})`, {
 				input: feed?.input ?? 0, output: feed?.output ?? 0,
 				cacheRead: feed?.cacheRead ?? 0, cacheWrite: feed?.cacheWrite ?? 0,
 			}),
@@ -592,7 +624,7 @@ async function fetchModels(apiKey: string): Promise<CatalogModel[]> {
 
 /**
  * Limits and list prices. Public endpoint, so a failure must not fail discovery:
- * MODEL_META's snapshot prices take over for that session.
+ * last-known cached or curated snapshot estimates take over for that session.
  */
 async function fetchPricing(): Promise<PricingRow[]> {
 	const response = await fetch(PRICING_URL, {
@@ -600,15 +632,28 @@ async function fetchPricing(): Promise<PricingRow[]> {
 		signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
 	});
 	if (!response.ok) throw new Error(`HTTP ${response.status}`);
-	return extractPricing(await response.json());
+	const rows = extractPricing(await response.json());
+	if (!rows.length) throw new Error("no valid list pricing returned");
+	return rows;
 }
 
-async function fetchSnapshot(apiKey: string): Promise<Snapshot> {
+async function fetchSnapshot(apiKey: string, previous?: Snapshot): Promise<Snapshot> {
 	const [models, pricing] = await Promise.all([
 		fetchModels(apiKey),
-		fetchPricing().catch(() => [] as PricingRow[]),
+		fetchPricing().catch(() => undefined),
 	]);
-	return { models, pricing };
+	const cachedPricing = previous?.pricing ?? [];
+	if (pricing !== undefined) {
+		const pricedIds = new Set(pricing.map((row) => row.id));
+		const modelIds = new Set(models.map((model) => model.id));
+		const retained = cachedPricing.filter((row) => modelIds.has(row.id) && !pricedIds.has(row.id));
+		if (retained.length) {
+			warnOnce("[morph-provider] List pricing incomplete for discovered models; retaining last-known estimates, which may be stale.");
+		}
+		return { models, pricing: [...pricing, ...retained].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)) };
+	}
+	warnOnce("[morph-provider] List pricing unavailable; using " + (cachedPricing.length ? "last-known cached" : "curated snapshot") + " estimates, which may be stale.");
+	return { models, pricing: cachedPricing };
 }
 
 /** Accepts the current `{ models, pricing }` shape and the legacy bare-catalog array. */
@@ -619,7 +664,7 @@ export function parseSnapshot(payload: unknown): Snapshot | undefined {
 		const record = payload as { models?: unknown; pricing?: unknown };
 		const nested = parseCatalog(record.models);
 		if (!nested) return undefined;
-		return { models: nested, pricing: extractPricing(record.pricing) };
+		return { models: nested, pricing: extractPricing(record.pricing, true) };
 	}
 	return undefined;
 }
@@ -657,7 +702,7 @@ async function refreshInBackground(
 	previous: Snapshot,
 ): Promise<void> {
 	try {
-		const fresh = await fetchSnapshot(apiKey);
+		const fresh = await fetchSnapshot(apiKey, previous);
 		await writePrivateCache(path, fresh);
 		if (JSON.stringify(fresh) !== JSON.stringify(previous)) register(pi, apiKey, fresh, readIncludeOptions());
 	} catch (error) {
