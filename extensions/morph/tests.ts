@@ -43,6 +43,7 @@ function priceRow(id: string, prompt: string, completion: string, options: { cac
 const feed = {
 	data: [
 		priceRow("morph-kimik31", "0.0000025", "0.000014", { cached: "0.00000029", images: true }),
+		priceRow("morph-kimik3", "0.0000025", "0.000014", { cached: "0.00000029", images: true }),
 		priceRow("morph-glm53-744b", "0.00000168", "0.00000528", { cached: "0.000000312" }),
 		priceRow("morph-dsv41flash-1214", "0.00000012", "0.0000008", { cached: "0.000000008", images: true }),
 		priceRow("morph-dsv41flash-abliterated", "0.0000003", "0.0000012", { cached: "0.00000003", images: true }),
@@ -69,7 +70,7 @@ test("catalog validation rejects malformed entries in live and cached shapes", (
 
 test("pricing feed normalizes per-Mtok costs, limits and modalities", () => {
 	const rows = extractPricing(feed);
-	assert.deepEqual(rows.map((row) => row.id), ["morph-dsv41flash-1214", "morph-dsv41flash-abliterated", "morph-glm53-744b", "morph-kimik31"]);
+	assert.deepEqual(rows.map((row) => row.id), ["morph-dsv41flash-1214", "morph-dsv41flash-abliterated", "morph-glm53-744b", "morph-kimik3", "morph-kimik31"]);
 	const current = indexPricing(rows)["morph-dsv41flash-1214"];
 	assert.equal(current.input, 0.12);
 	assert.equal(current.output, 0.8);
@@ -178,7 +179,7 @@ test("pricing rejects invalid units, negative and missing costs, ambiguous tiers
 	const wrongUnit = fresh();
 	(wrongUnit.input_modalities[0] as { pricing: { unit: string }[] }).pricing[0].unit = "request";
 	assert.deepEqual(extractPricing([wrongUnit]), []);
-	for (const cost of ["-0.1", "Infinity", "", "invalid", "1e300", "0x01", "1e-100"]) {
+	for (const cost of ["-0.1", "Infinity", "", "invalid", "1e300", "0x01", "1e-100", "1e-400"]) {
 		assert.deepEqual(extractPricing([priceRow("bad", cost, "0.000004", { cached: "0.000001" })]), []);
 	}
 	assert.deepEqual(extractPricing([priceRow("missing-cache", "0.000002", "0.000004")]), []);
@@ -188,14 +189,48 @@ test("pricing rejects invalid units, negative and missing costs, ambiguous tiers
 	assert.deepEqual(extractPricing([{ ...normalized[0], output: -1 }], true), []);
 	assert.deepEqual(extractPricing([{ ...normalized[0], cacheRead: undefined }], true), []);
 	assert.deepEqual(extractPricing(normalized, true), normalized);
+	assert.deepEqual(extractPricing([{ ...normalized[0], output: "1e-400" }], true), []);
+	const explicitZero = extractPricing([priceRow("free", "0e-400", "0", { cached: "0" })]);
+	assert.equal(explicitZero.length, 1);
+	assert.equal(explicitZero[0].input, 0);
+	assert.equal(explicitZero[0].output, 0);
+	assert.equal(explicitZero[0].cacheRead, 0);
+	assert.equal(extractPricing([{ ...normalized[0], output: "0e-400" }], true)[0]?.output, 0);
+	// The final duplicate-ID filter must cover normalized cache rows as well.
+	assert.deepEqual(parseSnapshot({ models: [{ id: "priced" }], pricing: [...normalized, { ...normalized[0], input: 9 }] })?.pricing, []);
+	assert.deepEqual(extractPricing([...normalized, { ...normalized[0], id: " priced ", output: -1 }], true), []);
 	const noReasoning = extractPricing([priceRow("no-reasoning", "0.000002", "0.000004", { cached: "0.000001", reasoning: false })]);
 	assert.equal(parseSnapshot({ models: [{ id: "no-reasoning" }], pricing: noReasoning })?.pricing[0]?.reasoning, false);
+});
+
+test("invalid token limits are ignored in both live and cached price rows", () => {
+	for (const limit of [
+		{ unit: "request", value: 262_144 },
+		{ unit: "token", value: 0 },
+		{ unit: "token", value: -1 },
+		{ unit: "token", value: 1.5 },
+		{ unit: "token", value: "0x100" },
+		{ unit: "token", value: Number.MAX_SAFE_INTEGER + 1 },
+	]) {
+		const row = priceRow("priced", "0.000002", "0.000004", { cached: "0.000001" });
+		(row.input_modalities[0] as { supported_inputs: { max_context_length: unknown } }).supported_inputs.max_context_length = limit;
+		(row.output_modalities[0] as { max_length: unknown }).max_length = limit;
+		const [normalized] = extractPricing([row]);
+		assert.ok(normalized);
+		assert.equal(normalized.contextWindow, undefined);
+		assert.equal(normalized.maxTokens, undefined);
+		if (limit.unit === "token") {
+			const [cached] = extractPricing([{ ...normalized, contextWindow: limit.value, maxTokens: limit.value }], true);
+			assert.equal(cached?.contextWindow, undefined);
+			assert.equal(cached?.maxTokens, undefined);
+		}
+	}
 });
 
 test("snapshot parsing accepts the current shape and the legacy bare array", () => {
 	const current = parseSnapshot({ models: [known], pricing: extractPricing(feed) });
 	assert.deepEqual(current?.models, [known]);
-	assert.equal(current?.pricing.length, 4);
+	assert.equal(current?.pricing.length, 5);
 	const legacy = parseSnapshot([known]);
 	assert.deepEqual(legacy, { models: [known], pricing: [] });
 	assert.equal(parseSnapshot({ models: "bad" }), undefined);
@@ -275,7 +310,7 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 		await t.test("cache holds both the catalog and normalized pricing", async () => {
 			const snapshot = JSON.parse(await readFile(cache, "utf8"));
 			assert.equal(snapshot.models.length, 6);
-			assert.deepEqual(snapshot.pricing.map((row: any) => row.id), ["morph-dsv41flash-1214", "morph-dsv41flash-abliterated", "morph-glm53-744b", "morph-kimik31"]);
+			assert.deepEqual(snapshot.pricing.map((row: any) => row.id), ["morph-dsv41flash-1214", "morph-dsv41flash-abliterated", "morph-glm53-744b", "morph-kimik3", "morph-kimik31"]);
 			if (process.platform !== "win32") {
 				assert.equal((await stat(cache)).mode & 0o777, 0o600);
 				assert.equal((await stat(join(dir, ".cache"))).mode & 0o777, 0o700);
@@ -288,7 +323,7 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 			assert.equal(glm?.cost.input, 1.68);
 			assert.equal(glm?.cost.cacheRead, 0.312);
 		});
-		await t.test("pricing outage still registers the catalog with snapshot prices", async () => {
+		await t.test("pricing outage still registers the catalog with last-known prices", async () => {
 			registrations = [];
 			globalThis.fetch = mockFetch({
 				catalog: () => new Response(JSON.stringify({ data: [known] })),
@@ -296,7 +331,7 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 			}).fetchMock;
 			await run();
 			assert.deepEqual(ids(), [known.id]);
-			assert.ok(registrations.at(-1)!.config.models[0].cost.input > 0);
+			assert.equal(registrations.at(-1)!.config.models[0].cost.input, 2.5);
 		});
 		await t.test("pricing-only failure preserves verified cached rates while catalog refreshes", async () => {
 			registrations = [];
@@ -318,12 +353,16 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 				assert.deepEqual(JSON.parse(await readFile(cache, "utf8")).pricing, lastGood);
 				assert.equal(registrations.at(-1)!.config.models[0].cost.input, 9);
 			}
+			const warningsBeforePartial = warnings.length;
 			globalThis.fetch = mockFetch({
-				catalog: () => new Response(JSON.stringify({ data: [known, { id: "morph-kimik31" }] })),
+				catalog: () => new Response(JSON.stringify({ data: [known, { id: "morph-kimik31" }, { id: "morph-ergo" }] })),
 				pricing: () => new Response(JSON.stringify({ data: [priceRow("morph-kimik31", "0.0000025", "0.000014", { cached: "0.00000029" })] })),
 			}).fetchMock;
 			await run();
 			assert.equal(registrations.at(-1)!.config.models[0].cost.input, 9, "partial feed retains still-discovered cached rate");
+			assert.equal(registrations.at(-1)!.config.models.find((m: any) => m.id === "morph-ergo")?.cost.input, 1);
+			assert.equal(warnings.slice(warningsBeforePartial).filter((message) => /last-known cached estimates/.test(message)).length, 1);
+			assert.equal(warnings.slice(warningsBeforePartial).filter((message) => /curated snapshot estimates/.test(message)).length, 1);
 			globalThis.fetch = mockFetch({
 				catalog: () => new Response(JSON.stringify({ data: [known] })),
 				pricing: () => new Response(JSON.stringify({ data: [priceRow(known.id, "0.0000025", "0.000014", { cached: "0.00000029" })] })),
@@ -341,7 +380,7 @@ test("provider discovery, credential rejection and outage fallback", async (t) =
 			await run();
 			const snapshot = JSON.parse(await readFile(cache, "utf8"));
 			assert.deepEqual(snapshot.models, [known]);
-			assert.deepEqual(snapshot.pricing.map((row: any) => row.id), ["morph-dsv41flash-1214", "morph-dsv41flash-abliterated", "morph-glm53-744b", "morph-kimik31"]);
+			assert.deepEqual(snapshot.pricing.map((row: any) => row.id), ["morph-dsv41flash-1214", "morph-dsv41flash-abliterated", "morph-glm53-744b", "morph-kimik3", "morph-kimik31"]);
 			if (process.platform !== "win32") assert.equal((await stat(cache)).mode & 0o777, 0o600);
 			assert.match(warnings.at(-1)!, /Catalog has no verified chat models/);
 		});

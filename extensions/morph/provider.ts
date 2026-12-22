@@ -325,11 +325,13 @@ function asNumber(value: unknown): number | undefined {
 function amount(value: unknown): number | undefined {
 	if (typeof value === "string" && !/^(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) return undefined;
 	const parsed = asNumber(value);
+	// A nonzero decimal that underflows to zero is not a free rate.
+	if (parsed === 0 && typeof value === "string" && /[1-9]/.test(value.split(/[eE]/, 1)[0])) return undefined;
 	return parsed !== undefined && parsed >= 0 ? parsed : undefined;
 }
 
 function tokenCount(value: unknown): number | undefined {
-	const parsed = asNumber(value);
+	const parsed = amount(value);
 	return parsed !== undefined && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
@@ -637,6 +639,16 @@ async function fetchPricing(): Promise<PricingRow[]> {
 	return rows;
 }
 
+/** Only warn for discovered curated models that would actually be registered. */
+function warnCuratedPricingFallback(models: CatalogModel[], pricing: PricingRow[]): void {
+	const pricedIds = new Set(pricing.map((row) => row.id));
+	const { includePrivileged } = readIncludeOptions();
+	if (models.some(({ id }) => Object.hasOwn(MODEL_META, id) && !pricedIds.has(id)
+		&& (includePrivileged || !MODEL_META[id].privileged))) {
+		warnOnce("[morph-provider] List pricing missing for discovered models; using curated snapshot estimates, which may be stale.");
+	}
+}
+
 async function fetchSnapshot(apiKey: string, previous?: Snapshot): Promise<Snapshot> {
 	const [models, pricing] = await Promise.all([
 		fetchModels(apiKey),
@@ -648,11 +660,16 @@ async function fetchSnapshot(apiKey: string, previous?: Snapshot): Promise<Snaps
 		const modelIds = new Set(models.map((model) => model.id));
 		const retained = cachedPricing.filter((row) => modelIds.has(row.id) && !pricedIds.has(row.id));
 		if (retained.length) {
-			warnOnce("[morph-provider] List pricing incomplete for discovered models; retaining last-known estimates, which may be stale.");
+			warnOnce("[morph-provider] List pricing incomplete for discovered models; retaining last-known cached estimates, which may be stale.");
 		}
-		return { models, pricing: [...pricing, ...retained].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)) };
+		const combined = [...pricing, ...retained];
+		warnCuratedPricingFallback(models, combined);
+		return { models, pricing: combined.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)) };
 	}
-	warnOnce("[morph-provider] List pricing unavailable; using " + (cachedPricing.length ? "last-known cached" : "curated snapshot") + " estimates, which may be stale.");
+	if (cachedPricing.some((row) => models.some((model) => model.id === row.id))) {
+		warnOnce("[morph-provider] List pricing unavailable; using last-known cached estimates, which may be stale.");
+	}
+	warnCuratedPricingFallback(models, cachedPricing);
 	return { models, pricing: cachedPricing };
 }
 
