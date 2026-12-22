@@ -1,6 +1,5 @@
 import { createProvider, type Api, type Model, type Provider } from '@earendil-works/pi-ai';
-import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generative-ai.lazy';
-import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
+import { googleGenerativeAIApi, openAICompletionsApi } from '@earendil-works/pi-ai/compat';
 
 function catalogCost(pricing?: Record<string, unknown>) {
 	const micro = pricing?.per_mtok_units === 'micro-usd';
