@@ -81,11 +81,10 @@ all extensions and tests, then the unit tests. `npm run typecheck` runs only the
 type check. The pinned Pi SDK development dependencies provide the same types
 to the editor; run `npm ci` after updating this checkout.
 Use Node 22.19+ on the 22.x line, or Node 23.8+. Earlier Node 23 releases lack the Zstandard support required by the locked Pi SDK dependencies.
-`overrides` keeps development-only pins: `minimatch@11.0.10` for
-`pi-coding-agent@1.10.0` (which pins 11.0.9), a vetted security pin from
-`isaacs` with no install scripts; `semver@7.8.6` for the same SDK (which pins 7.8.5),
+The Pi 1.11.0 SDK pins `minimatch@11.0.13` directly.
+Development overrides keep `semver@7.8.6` in place of the SDK's 7.8.5,
 the patched release for [GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6); and `standardwebhooks@1.1.1` (pulled in by
-`@anthropic-ai/sdk`). `pi-coding-agent@1.10.0` pins the vetted `undici@8.12.4`
+`@anthropic-ai/sdk`). `pi-coding-agent@1.11.0` pins the vetted `undici@8.12.4`
 itself, and `tests/sdk-dependencies.ts` checks that it stays resolved.
 None of these pins reach the packed output: the SDK is a
 devDependency and `npm pack` ships no `node_modules`. CI still audits the full
