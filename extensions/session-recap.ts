@@ -114,7 +114,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("agent_end", (event, ctx) => {
 		// Recaps are an interactive affordance; print/JSON/RPC runs must exit promptly.
-		if (!enabled || !ctx.hasUI) return;
+		if (!enabled || ctx.mode !== "tui" || !ctx.hasUI) return;
 		const elapsed = requestStart > 0 ? Date.now() - requestStart : 0;
 
 		if (pendingTimer) {
