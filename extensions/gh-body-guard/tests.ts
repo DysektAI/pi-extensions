@@ -22,7 +22,7 @@ writeFileSync(script, [
 ].join("\n"));
 
 // The extension allows everything without Python, so blocking cannot be observed there.
-const noPython = !PYTHON_CANDIDATES.some(([file, ...prefix]) => spawnSync(file, [...prefix, "--version"]).status === 0)
+const noPython = !PYTHON_CANDIDATES.some(([file, ...prefix]) => spawnSync(file, [...prefix, "--version"], { timeout: 10_000, killSignal: "SIGKILL" }).status === 0)
 	&& "Python is not installed";
 
 const isolated = ["AI_AGENT_KIT_REPO", "AI_AGENT_KIT_STATE_DIR", "HOME", "USERPROFILE"] as const;
