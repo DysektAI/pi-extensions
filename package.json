@@ -51,7 +51,10 @@
     "README.md"
   ],
   "overrides": {
-    "standardwebhooks": "1.1.1"
+    "standardwebhooks": "1.1.1",
+    "@isaacs/nonrecursive-glob-match": "1.1.14",
+    "minimatch": "11.0.31",
+    "ws": "8.23.4"
   },
   "dependencies": {
     "proper-lockfile": "4.1.2"
