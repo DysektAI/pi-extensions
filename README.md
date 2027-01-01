@@ -83,7 +83,7 @@ AI Agent Kit already sets this; standalone installations need this setting.
 - **`subagent`**: Child agent delegation (`scout`, `plan`, `implement`, `review`) with runtime model resolution from `model-roles.json` ([docs](extensions/subagent/README.md)).
 
 ### Providers & Routing
-- **`tokenrouter-provider`**: Dynamic provider for `api.tokenrouter.com` with automatic model capability detection. Reads `tokenrouter` from `auth.json` or `TOKENROUTER_API_KEY`.
+- **`tokenrouter-provider`**: Dynamic provider for `api.tokenrouter.com` with automatic model capability detection. Reads `tokenrouter` from `auth.json`, the installed `tokenrouter-pool/tokenrouter-pool` wrapper, or `TOKENROUTER_API_KEY` (in that order).
 - **`synthetic`**: Synthetic provider (`api.synthetic.new`). Reads `synthetic` from `auth.json` or `SYNTHETIC_API_KEY`.
 - **`dysektlb-provider`**: Custom dynamic DysektLB gateway provider; reads `auth.json` or `DYSEKTLB_API_KEY` and respects `DYSEKTLB_BASE_URL` / `models.json`.
 - **`freemodel-provider`**: Custom direct GPT/Claude gateway adapter using `FREEMODEL_API_KEY` or the Pi credential store.

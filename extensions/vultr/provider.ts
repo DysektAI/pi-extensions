@@ -1,9 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { readFile } from "fs/promises";
 import { join } from "path";
-import { readStoredAuthKey } from "../_shared/agent-dir.ts";
 import {
 	CatalogHttpError,
 	isCatalogAuthFailure,
@@ -11,6 +8,9 @@ import {
 	warnStaleCatalog,
 	writePrivateCache,
 } from "../_shared/cache-first.ts";
+import { resolvePoolCredential, type PoolCredential } from "../_shared/pool-credential.ts";
+
+export { poolCommand } from "../_shared/pool-credential.ts";
 
 /**
  * Vultr Serverless Inference provider for pi — https://api.vultrinference.com
@@ -59,45 +59,10 @@ const FETCH_TIMEOUT_MS = Number(process.env.VULTR_MODELS_TIMEOUT_MS ?? 10_000);
 const CACHE_TTL_MS = Number(process.env.VULTR_MODELS_TTL_MS ?? 5 * 60_000);
 const USER_AGENT = "vultr-pi/1.0";
 const DEFAULT_CONTEXT = 131_072;
-const POOL_WRAPPER = join("vultr-pool", "vultr-pool");
+export type VultrCredential = PoolCredential;
 
-export interface VultrCredential {
-	/** Registered provider apiKey: a `!bash` pool command or the literal auth/env key. */
-	apiKey: string;
-	/** Concrete key for catalog requests; pool credentials re-run the pick script. */
-	catalogKey: () => string | undefined;
-}
-
-// Desktop hosts can resolve System32's WSL launcher before Git Bash.
-const gitBash = join(process.env.ProgramFiles ?? 'C:/Program Files', 'Git', 'bin', 'bash.exe');
-const poolShell = process.platform === 'win32' && existsSync(gitBash) ? gitBash.replace(/\\/g, '/') : 'bash';
-
-/** Use the same interpreter for catalog requests and Pi inference. */
-export function poolCommand(scriptPath: string): string {
-	return `!${poolShell === 'bash' ? 'bash' : `"${poolShell}"`} "${scriptPath.replace(/\\/g, "/")}"`;
-}
-
-function readPoolKey(scriptPath: string): string | undefined {
-	try {
-		// Bash on Windows rejects backslash paths when the wrapper resolves its own directory.
-		const result = spawnSync(poolShell, [scriptPath.replace(/\\/g, "/")], { encoding: "utf8", timeout: 10_000, windowsHide: true });
-		if (result.error || result.status !== 0) return undefined;
-		return result.stdout.trim() || undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-/** Resolve the provider credential source and its catalog key lookup. */
 export async function resolveVultrCredential(agentDir: string): Promise<VultrCredential | undefined> {
-	const stored = await readStoredAuthKey(agentDir, "vultr");
-	if (stored) return { apiKey: stored, catalogKey: () => stored };
-	const scriptPath = join(agentDir, POOL_WRAPPER);
-	if (existsSync(scriptPath)) {
-		return { apiKey: poolCommand(scriptPath), catalogKey: () => readPoolKey(scriptPath) };
-	}
-	const envKey = process.env.VULTR_INFERENCE_API_KEY || undefined;
-	return envKey ? { apiKey: envKey, catalogKey: () => envKey } : undefined;
+	return resolvePoolCredential(agentDir, "vultr", "VULTR_INFERENCE_API_KEY");
 }
 
 export type Modality = "text" | "image";

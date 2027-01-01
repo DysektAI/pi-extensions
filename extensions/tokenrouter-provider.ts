@@ -14,9 +14,14 @@
  *
  * Auth resolution order:
  * 1. `tokenrouter` entry in the agent dir's auth.json (PI_CODING_AGENT_DIR or ~/.pi/agent)
- * 2. TOKENROUTER_API_KEY environment variable
+ * 2. installed `tokenrouter-pool/tokenrouter-pool` wrapper, when present
+ * 3. TOKENROUTER_API_KEY environment variable
  *
- * When neither is set, the provider is skipped entirely. There is deliberately no
+ * The pool wrapper registers as Pi's `!bash` apiKey command so every request
+ * re-runs the pick script. The catalog read runs the wrapper directly for a
+ * concrete key, then registers that command so discovery and chat stay in sync.
+ *
+ * When none is set, the provider is skipped entirely. There is deliberately no
  * curated offline fallback: with no cache and no network, zero models register
  * and one warning explains why (no invented catalog entries).
  *
@@ -36,8 +41,9 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { mkdir, readFile, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 
-import { readAuthKey, resolveAgentDir } from "./_shared/agent-dir.ts";
+import { resolveAgentDir } from "./_shared/agent-dir.ts";
 import { type CacheFirstResult, nonEmpty, registerCacheFirst, warnStaleCatalog } from "./_shared/cache-first.ts";
+import { resolvePoolCredential } from "./_shared/pool-credential.ts";
 import { extractModels, isServableModel, type TokenRouterModel, toPiModel } from "./tokenrouter/pure.ts";
 
 const BASE_URL = "https://api.tokenrouter.com/v1";
@@ -56,7 +62,9 @@ async function fetchModels(apiKey: string): Promise<TokenRouterModel[]> {
 		signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
 	});
 	if (!response.ok) {
-		const hint = response.status === 401 ? `; update the tokenrouter entry in ${authPath()}` : "";
+		const hint = response.status === 401
+			? `; update the tokenrouter entry in ${authPath()}, the tokenrouter-pool keys, or TOKENROUTER_API_KEY`
+			: "";
 		throw Object.assign(new Error(`HTTP ${response.status}${hint}`), { status: response.status });
 	}
 	const models = extractModels(await response.json()).filter(isServableModel);
@@ -85,11 +93,12 @@ async function loadCache(): Promise<TokenRouterModel[]> {
 }
 
 function register(pi: ExtensionAPI, apiKey: string, models: TokenRouterModel[]): void {
+	// A pool credential is a `!bash` command Pi resolves per request; literal
+	// auth/env keys pass through unchanged. Catalog fetches call catalogKey() so
+	// rotated pool keys stay in sync with the command registered here.
 	pi.registerProvider("tokenrouter", {
 		name: "TokenRouter",
 		baseUrl: BASE_URL,
-		// Use the same credential that successfully fetched this catalog so
-		// discovery and chat stay consistent; auth.json works without an env var.
 		apiKey,
 		api: "openai-completions",
 		authHeader: true,
@@ -100,17 +109,29 @@ function register(pi: ExtensionAPI, apiKey: string, models: TokenRouterModel[]):
 const isAuthFailure = (error: unknown): boolean => [401, 403].includes((error as { status?: number }).status ?? 0);
 
 export default async function tokenrouterProvider(pi: ExtensionAPI): Promise<CacheFirstResult> {
-	const apiKey = await readAuthKey(resolveAgentDir(), "tokenrouter", "TOKENROUTER_API_KEY");
-	if (!apiKey) {
+	const agentDir = resolveAgentDir();
+	const credential = await resolvePoolCredential(agentDir, "tokenrouter", "TOKENROUTER_API_KEY");
+	if (!credential) {
 		console.warn(
-			`[tokenrouter-provider] No API key found — set TOKENROUTER_API_KEY or add a \`tokenrouter\` entry to ${authPath()}. TokenRouter models will not be listed.`,
+			`[tokenrouter-provider] No API key found — set TOKENROUTER_API_KEY, add a \`tokenrouter\` entry to ${authPath()}, or add keys to ${join(agentDir, "tokenrouter-pool", "keys.txt")}. TokenRouter models will not be listed.`,
+		);
+		return {};
+	}
+	const { apiKey, catalogKey } = credential;
+	if (!catalogKey()) {
+		console.warn(
+			`[tokenrouter-provider] The TokenRouter pool has no usable key — add one to ${join(agentDir, "tokenrouter-pool", "keys.txt")}. TokenRouter models will not be listed.`,
 		);
 		return {};
 	}
 
 	return registerCacheFirst({
 		loadCache: async () => nonEmpty(await loadCache()),
-		fetchFresh: () => fetchModels(apiKey),
+		fetchFresh: () => {
+			const key = catalogKey();
+			if (!key) throw new Error("TokenRouter pool has no usable key");
+			return fetchModels(key);
+		},
 		saveCache: writeCache,
 		register: (models) => register(pi, apiKey, models),
 		onColdFailure: (error) => {
