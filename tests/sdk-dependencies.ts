@@ -37,3 +37,15 @@ test("Pi SDK dependencies and transitive packages use the same reviewed release"
   for (const [name] of sdk) assert.equal(lock.packages[`node_modules/${name}`]?.version, "1.12.0", name);
   for (const [name, entry] of packages) assert.equal(entry.version, "1.12.0", name);
 });
+
+test("SDK glob and WebSocket packages stay on the patched releases", () => {
+  const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
+  const patched = { minimatch: "11.0.31", "@isaacs/nonrecursive-glob-match": "1.1.14", ws: "8.23.4" };
+  for (const [name, version] of Object.entries(patched)) {
+    const resolutions = Object.entries(lock.packages as Record<string, { version?: string }>).filter(([path]) => path === `node_modules/${name}` || path.endsWith(`/node_modules/${name}`));
+    assert.ok(resolutions.length > 0, `The SDK must resolve ${name}`);
+    for (const [path, entry] of resolutions) assert.equal(entry.version, version, path);
+    const installed = JSON.parse(readFileSync(new URL(`../node_modules/${name}/package.json`, import.meta.url), "utf8"));
+    assert.equal(installed.version, version, `installed ${name}`);
+  }
+});
